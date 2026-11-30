@@ -11,14 +11,15 @@ android {
     defaultConfig {
         applicationId = "com.tohsoft.music.mp3.mp3playerpro"
         minSdk = 21
-        targetSdk = 34
+        val isCarAndroid9 = project.findProperty("carAndroid9")?.toString()?.toBoolean() == true
+        targetSdk = if (isCarAndroid9) 28 else 34
 
         // Автоматическое версионирование: при сборке на GitHub Actions подставляются переменные среды
         val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
         val ciVersionName = System.getenv("VERSION_NAME")
 
-        versionCode = ciRunNumber ?: 43
-        versionName = ciVersionName ?: "1.0.0-beta43"
+        versionCode = ciRunNumber ?: 44
+        versionName = ciVersionName ?: "1.0.0-beta44"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         multiDexEnabled = true
@@ -27,10 +28,18 @@ android {
         }
     }
 
+    // Убираем блок Dependency Metadata (0x504b4453) из APK Signing Block для совместимости со старым PackageParser Android 9
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
+
     signingConfigs {
         getByName("debug") {
             enableV1Signing = true
             enableV2Signing = true
+            enableV3Signing = false
+            enableV4Signing = false
         }
     }
 
@@ -68,6 +77,9 @@ android {
     }
 
     packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }

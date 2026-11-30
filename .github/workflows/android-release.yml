@@ -65,7 +65,7 @@ jobs:
       - name: 🧪 Run Unit Tests
         run: ./gradlew testDebugUnitTest --stacktrace
 
-      - name: 🔨 Build with Gradle
+      - name: 🔨 Build Universal Release APK & AAB (Android 9-15)
         env:
           VERSION_NAME: ${{ env.VERSION_NAME }}
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
@@ -83,19 +83,40 @@ jobs:
           keyPassword: ${{ secrets.KEY_PASSWORD }}
         continue-on-error: true
 
-      - name: 📦 Rename APK with version
+      - name: 📦 Collect Universal APK & AAB
         run: |
           mkdir -p release-artifacts
-          # Если подписан, берем подписанный, иначе обычный релизный
           if ls app/build/outputs/apk/release/*-signed.apk 1> /dev/null 2>&1; then
             cp app/build/outputs/apk/release/*-signed.apk release-artifacts/MP3PlayerPro-${{ env.VERSION_NAME }}.apk
           elif ls app/build/outputs/apk/release/*.apk 1> /dev/null 2>&1; then
             cp app/build/outputs/apk/release/*.apk release-artifacts/MP3PlayerPro-${{ env.VERSION_NAME }}.apk
           fi
-          # Копируем AAB для Google Play
           if ls app/build/outputs/bundle/release/*.aab 1> /dev/null 2>&1; then
             cp app/build/outputs/bundle/release/*.aab release-artifacts/MP3PlayerPro-${{ env.VERSION_NAME }}.aab
           fi
+
+      - name: 🚗 Build Dedicated Car Head Unit APK (Android 9 / API 28, Changan spm8666p1)
+        env:
+          VERSION_NAME: ${{ env.VERSION_NAME }}
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          ./gradlew assembleRelease -PcarAndroid9=true --stacktrace
+          cp app/build/outputs/apk/release/app-release.apk release-artifacts/MP3PlayerPro-Car-Android9.apk
+
+      - name: 🔍 Verify & Align APKs for Android 9 (API 28) Compatibility
+        run: |
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
+          echo "Using build-tools: $BUILD_TOOLS"
+          for APK in release-artifacts/*.apk; do
+            echo "=== Aligning & verifying $APK for Android 9 (minSdk 21, maxSdk 28) ==="
+            if [ -f "$HOME/.android/debug.keystore" ]; then
+              "$BUILD_TOOLS/zipalign" -f -p 4 "$APK" "${APK}.aligned"
+              mv "${APK}.aligned" "$APK"
+              "$BUILD_TOOLS/apksigner" sign                 --ks "$HOME/.android/debug.keystore"                 --ks-pass pass:android                 --ks-key-alias androiddebugkey                 --key-pass pass:android                 --v1-signing-enabled true                 --v2-signing-enabled true                 --v3-signing-enabled false                 --v4-signing-enabled false                 --min-sdk-version 21                 "$APK"
+            fi
+            "$BUILD_TOOLS/apksigner" verify --verbose --min-sdk-version 21 --max-sdk-version 28 "$APK"
+            "$BUILD_TOOLS/aapt2" dump badging "$APK" | head -n 5
+          done
 
       - name: 🚀 Upload Artifacts to Job
         uses: actions/upload-artifact@v4
@@ -117,12 +138,12 @@ jobs:
           body: |
             ### 📱 MP3 Player Pro — Бета-версия v${{ env.VERSION_NAME }}
             
-            #### 📦 Файлы для тестирования:
-            * **APK (прямая установка на телефон):** `MP3PlayerPro-${{ env.VERSION_NAME }}.apk`
+            #### 📦 Файлы для установки:
+            * **APK для ГУ автомобиля (Android 9 / Changan CS55Plus):** `MP3PlayerPro-Car-Android9.apk` *(targetSdk 28, подпись v1+v2, короткое имя)*
+            * **Универсальный APK (Android 9–15, смартфоны):** `MP3PlayerPro-${{ env.VERSION_NAME }}.apk`
             * **AAB (для Google Play Console):** `MP3PlayerPro-${{ env.VERSION_NAME }}.aab`
             
-            #### ✨ Что нового в этой сборке:
-            * ⚡ **Equalizer & Bass Boost:** Аппаратный сабвуферный усилитель низких частот через Media3 AudioSessionID с динамическим хэдрумом (устранено затихание звука).
-            * 🐸 **Dancing Frog Visualizer:** Анимированный танцующий лягушонок на карточке играющего трека.
-            * 🔤 **Сортировка медиатеки:** По алфавиту (А-Я), исполнителям и альбомам.
-            * 🌐 **Онлайн загрузка:** Поиск и скачивание треков из сети напрямую в Scoped Storage (`/Music/`).
+            #### ✨ Что исправлено для ГУ (Android 9 / spm8666p1_64_car):
+            * 🚗 Отдельная сборка `MP3PlayerPro-Car-Android9.apk` с нативным `targetSdk = 28` (Android 9) и чистой подписью v1+v2 + `zipalign`.
+            * 🔧 Отключено сокращение имён ресурсов AGP 8.5 и убран лишний блок Dependency Metadata из APK Signing Block.
+            * 💾 Добавлен fallback сохранения/загрузки резервной копии в `Download/` при отсутствии системного `com.android.documentsui`.

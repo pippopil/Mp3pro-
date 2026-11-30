@@ -293,14 +293,41 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         try {
                             exportBackupLauncher.launch("mp3player_pro_backup.json")
                         } catch (_: Exception) {
-                            Toast.makeText(this, "Не удалось открыть диалог сохранения файла", Toast.LENGTH_SHORT).show()
+                            // Fallback для ГУ (например, Changan Android 9), где вырезан com.android.documentsui
+                            try {
+                                val fallbackDir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
+                                    .takeIf { it.exists() && it.canWrite() }
+                                    ?: getExternalFilesDir(null)
+                                    ?: filesDir
+                                val outFile = java.io.File(fallbackDir, "mp3player_pro_backup.json")
+                                viewModel.exportSettingsBackup(Uri.fromFile(outFile))
+                                Toast.makeText(this, "Сохранено в ${outFile.absolutePath}", Toast.LENGTH_LONG).show()
+                            } catch (_: Exception) {
+                                Toast.makeText(this, "Не удалось сохранить резервную копию (DocumentsUI отсутствует)", Toast.LENGTH_LONG).show()
+                            }
                         }
                     },
                     onImportSettingsBackup = {
                         try {
                             importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                         } catch (_: Exception) {
-                            Toast.makeText(this, "Не удалось открыть диалог выбора файла", Toast.LENGTH_SHORT).show()
+                            // Fallback для ГУ без com.android.documentsui: читаем из Download/mp3player_pro_backup.json
+                            try {
+                                val candidates = listOfNotNull(
+                                    java.io.File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "mp3player_pro_backup.json"),
+                                    getExternalFilesDir(null)?.let { java.io.File(it, "mp3player_pro_backup.json") },
+                                    java.io.File(filesDir, "mp3player_pro_backup.json")
+                                )
+                                val existing = candidates.firstOrNull { it.exists() && it.canRead() }
+                                if (existing != null) {
+                                    viewModel.importSettingsBackup(Uri.fromFile(existing))
+                                    Toast.makeText(this, "Загружено из ${existing.absolutePath}", Toast.LENGTH_LONG).show()
+                                } else {
+                                    Toast.makeText(this, "Положите mp3player_pro_backup.json в папку Download", Toast.LENGTH_LONG).show()
+                                }
+                            } catch (_: Exception) {
+                                Toast.makeText(this, "Не удалось открыть файл настроек (DocumentsUI отсутствует)", Toast.LENGTH_LONG).show()
+                            }
                         }
                     },
                     onFeedback = {
