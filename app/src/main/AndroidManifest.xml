@@ -2,19 +2,24 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- Необязательная поддержка автомобильных систем и Android Auto -->
+    <uses-feature
+        android:name="android.hardware.type.automotive"
+        android:required="false" />
+
     <!-- Разрешения для работы фонового аудио на Android 14+ (API 34) -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
-    <!-- Разрешение для работы с сетью: поиск обложек онлайн, синхронизация Яндекс Музыки -->
+    <!-- Разрешение для работы с сетью: поиск обложек онлайн, синхронизация потоковых сервисов -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <!-- Разрешение чтения музыки для Android 13+ (API 33) -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
 
-    <!-- Полный доступ к файлам (Android 11+) для рекурсивного сканирования /Music и USB-накопителей Changan -->
+    <!-- Полный доступ к файлам (Android 11+) для рекурсивного сканирования /Music и USB-накопителей -->
     <uses-permission
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
@@ -51,10 +56,13 @@
         android:usesCleartextTraffic="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
 
-        <!-- Интеграция с Android Auto (Automotive App Descriptor) -->
+        <!-- Интеграция с Android Auto и головными устройствами автомобиля -->
         <meta-data
             android:name="com.google.android.gms.car.application"
             android:resource="@xml/automotive_app_desc" />
+        <meta-data
+            android:name="com.google.android.gms.car.application.theme"
+            android:resource="@style/Theme.MP3PlayerPro" />
         <meta-data
             android:name="com.google.android.gms.car.notification.SmallIcon"
             android:resource="@drawable/ic_launcher_foreground" />
@@ -65,6 +73,12 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.APP_MUSIC" />
+                <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
             
             <intent-filter>
@@ -80,7 +94,7 @@
                 <data android:mimeType="audio/*" />
             </intent-filter>
 
-            <!-- Системный эквалайзер: перехват вызова настроек эквалайзера из Яндекс Музыки, Spotify и настроек системы -->
+            <!-- Системный эквалайзер: перехват вызова настроек эквалайзера из сторонних приложений и настроек системы -->
             <intent-filter>
                 <action android:name="android.media.action.DISPLAY_AUDIO_EFFECT_CONTROL_PANEL" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -88,17 +102,27 @@
             </intent-filter>
         </activity>
 
-        <!-- Основная служба уведомлений Media3 MediaSessionService для Android 14+ и Android Auto -->
+        <!-- Медиа-служба для Android Auto, ГУ автомобиля, Bluetooth AVRCP и уведомлений Media3 -->
         <service
             android:name=".service.MediaNotificationService"
             android:exported="true"
             android:foregroundServiceType="mediaPlayback">
             <intent-filter>
+                <action android:name="android.media.browse.MediaBrowserService" />
                 <action android:name="androidx.media3.session.MediaSessionService" />
                 <action android:name="androidx.media3.session.MediaLibraryService" />
-                <action android:name="android.media.browse.MediaBrowserService" />
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
             </intent-filter>
         </service>
+
+        <!-- Приёмник аппаратных медиа-кнопок (кнопки на руле, Bluetooth-гарнитура, ГУ автомобиля) -->
+        <receiver
+            android:name="androidx.media.session.MediaButtonReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
 
         <!-- Служба совместимости для старых интентов и команд уведомлений -->
         <service
@@ -111,7 +135,7 @@
             android:name=".service.DynamicIslandOverlayService"
             android:exported="false" />
 
-        <!-- Приёмник широковещательных сообщений звуковых сессий сторонних плееров (Яндекс Музыка, Spotify, VK и др.) -->
+        <!-- Приёмник широковещательных сообщений звуковых сессий сторонних плееров -->
         <receiver
             android:name=".receiver.AudioSessionReceiver"
             android:exported="true">

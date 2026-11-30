@@ -8,6 +8,9 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import com.tohsoft.music.service.MediaNotificationService
 import com.tohsoft.music.service.MusicPlaybackService
+import android.app.PendingIntent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -17,6 +20,9 @@ import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import android.os.Bundle
+import android.support.v4.media.MediaMetadataCompat
+import android.support.v4.media.session.MediaSessionCompat
+import android.support.v4.media.session.PlaybackStateCompat
 import android.view.KeyEvent
 import android.view.WindowManager
 import android.widget.Toast
@@ -27,8 +33,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.material3.MaterialTheme
+import com.tohsoft.music.data.model.Song
 import com.tohsoft.music.service.DynamicIslandOverlayService
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.collectAsState
@@ -36,11 +46,19 @@ import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import com.tohsoft.music.ui.screens.MainPlayerScreen
 import com.tohsoft.music.viewmodel.MusicPlayerViewModel
+import java.net.HttpURLConnection
+import java.net.URL
 import kotlin.math.sqrt
 
 class MainActivity : ComponentActivity(), SensorEventListener {
 
     private lateinit var viewModel: MusicPlayerViewModel
+    private var carMediaSession: MediaSessionCompat? = null
+    private var artworkLoadJob: Job? = null
+    private var lastMetadataKey: String? = null
+    private var lastPlaybackKey: String? = null
+    private var cachedArtworkKey: String? = null
+    private var cachedArtworkBitmap: Bitmap? = null
     private var sensorManager: SensorManager? = null
     private var accelerometer: Sensor? = null
     private var lastShakeTimestamp: Long = 0
@@ -115,6 +133,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         }
 
         viewModel = ViewModelProvider(this)[MusicPlayerViewModel::class.java]
+        setupCarMediaSession()
 
         if (!BuildConfig.IS_CAR_EDITION) {
             sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
@@ -552,7 +571,197 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         } catch (ignored: Exception) {}
     }
 
+    private fun setupCarMediaSession() {
+        val pendingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        val sessionActivityIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            pendingFlags
+        )
+
+        val session = MediaSessionCompat(this, "MP3PlayerProCarSession").apply {
+            setSessionActivity(sessionActivityIntent)
+            setCallback(object : MediaSessionCompat.Callback() {
+                override fun onPlay() {
+                    runOnUiThread {
+                        if (!viewModel.uiState.value.isPlaying) viewModel.togglePlayPause()
+                    }
+                }
+
+                override fun onPause() {
+                    runOnUiThread {
+                        if (viewModel.uiState.value.isPlaying) viewModel.togglePlayPause()
+                    }
+                }
+
+                override fun onSkipToNext() {
+                    runOnUiThread { viewModel.nextSong() }
+                }
+
+                override fun onSkipToPrevious() {
+                    runOnUiThread { viewModel.prevSong() }
+                }
+
+                override fun onSeekTo(pos: Long) {
+                    runOnUiThread { viewModel.seekTo(pos) }
+                }
+
+                override fun onStop() {
+                    runOnUiThread {
+                        if (viewModel.uiState.value.isPlaying) viewModel.togglePlayPause()
+                    }
+                }
+            })
+            isActive = true
+        }
+        carMediaSession = session
+
+        lifecycleScope.launch {
+            viewModel.uiState.collect { state ->
+                val song = state.currentSong
+                val playbackStateCode = when {
+                    song == null -> PlaybackStateCompat.STATE_STOPPED
+                    state.isPlaying -> PlaybackStateCompat.STATE_PLAYING
+                    else -> PlaybackStateCompat.STATE_PAUSED
+                }
+                val posSec = state.currentPositionMs / 1000L
+                val playbackKey = "${song?.id}:$playbackStateCode:$posSec"
+                if (playbackKey != lastPlaybackKey) {
+                    lastPlaybackKey = playbackKey
+                    val actions = PlaybackStateCompat.ACTION_PLAY or
+                        PlaybackStateCompat.ACTION_PAUSE or
+                        PlaybackStateCompat.ACTION_PLAY_PAUSE or
+                        PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
+                        PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
+                        PlaybackStateCompat.ACTION_SEEK_TO or
+                        PlaybackStateCompat.ACTION_STOP
+                    val speed = if (state.isPlaying) 1.0f else 0.0f
+                    val playbackState = PlaybackStateCompat.Builder()
+                        .setActions(actions)
+                        .setState(playbackStateCode, state.currentPositionMs, speed)
+                        .build()
+                    carMediaSession?.setPlaybackState(playbackState)
+                }
+
+                if (song != null) {
+                    val effectiveDuration = if (state.durationMs > 0L) state.durationMs else song.durationMs
+                    val metaKey = "${song.id}|${song.title}|${song.artist}|${song.album}|$effectiveDuration|${song.coverUrl}|${song.albumArtUri}"
+                    if (metaKey != lastMetadataKey) {
+                        lastMetadataKey = metaKey
+                        val artKey = "${song.coverUrl}|${song.albumArtUri}"
+                        val existingArt = if (artKey == cachedArtworkKey) cachedArtworkBitmap else null
+                        publishCarMetadata(song, effectiveDuration, existingArt)
+
+                        if (existingArt == null) {
+                            artworkLoadJob?.cancel()
+                            artworkLoadJob = lifecycleScope.launch {
+                                val loadedBitmap = loadArtworkBitmapForCar(song)
+                                if (loadedBitmap != null) {
+                                    cachedArtworkKey = artKey
+                                    cachedArtworkBitmap = loadedBitmap
+                                    if (lastMetadataKey == metaKey) {
+                                        publishCarMetadata(song, effectiveDuration, loadedBitmap)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun publishCarMetadata(song: Song, durationMs: Long, artwork: Bitmap?) {
+        val artUriStr = song.coverUrl?.takeIf { it.isNotBlank() } ?: song.albumArtUri?.toString()
+        val builder = MediaMetadataCompat.Builder()
+            .putString(MediaMetadataCompat.METADATA_KEY_MEDIA_ID, song.id.toString())
+            .putString(MediaMetadataCompat.METADATA_KEY_TITLE, song.title)
+            .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_TITLE, song.title)
+            .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, song.artist)
+            .putString(MediaMetadataCompat.METADATA_KEY_ALBUM_ARTIST, song.artist)
+            .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE, song.artist)
+            .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, song.album)
+            .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_DESCRIPTION, song.album)
+            .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, durationMs)
+
+        if (!artUriStr.isNullOrBlank()) {
+            builder.putString(MediaMetadataCompat.METADATA_KEY_ALBUM_ART_URI, artUriStr)
+            builder.putString(MediaMetadataCompat.METADATA_KEY_ART_URI, artUriStr)
+            builder.putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_ICON_URI, artUriStr)
+        }
+        if (artwork != null) {
+            builder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, artwork)
+            builder.putBitmap(MediaMetadataCompat.METADATA_KEY_ART, artwork)
+            builder.putBitmap(MediaMetadataCompat.METADATA_KEY_DISPLAY_ICON, artwork)
+        }
+        carMediaSession?.setMetadata(builder.build())
+    }
+
+    private suspend fun loadArtworkBitmapForCar(song: Song): Bitmap? = withContext(Dispatchers.IO) {
+        val rawBitmap: Bitmap? = try {
+            val cover = song.coverUrl?.trim().orEmpty()
+            when {
+                cover.startsWith("http://") || cover.startsWith("https://") -> {
+                    val conn = (URL(cover).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 5000
+                        readTimeout = 5000
+                        doInput = true
+                        setRequestProperty("User-Agent", "MP3PlayerPro-Android/1.0")
+                    }
+                    try {
+                        if (conn.responseCode in 200..299) {
+                            conn.inputStream.use { BitmapFactory.decodeStream(it) }
+                        } else null
+                    } finally {
+                        conn.disconnect()
+                    }
+                }
+                cover.startsWith("content://") -> {
+                    contentResolver.openInputStream(Uri.parse(cover))?.use { BitmapFactory.decodeStream(it) }
+                }
+                cover.startsWith("file://") -> {
+                    BitmapFactory.decodeFile(Uri.parse(cover).path)
+                }
+                cover.startsWith("/") -> {
+                    BitmapFactory.decodeFile(cover)
+                }
+                else -> null
+            } ?: song.albumArtUri?.let { uri ->
+                contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+            }
+        } catch (_: Exception) {
+            null
+        }
+
+        if (rawBitmap == null) return@withContext null
+        // Ограничиваем размер обложки до 512x512 для безопасной передачи по Binder / AVRCP на экран ГУ
+        val maxSide = 512
+        val w = rawBitmap.width
+        val h = rawBitmap.height
+        if (w <= maxSide && h <= maxSide) {
+            rawBitmap
+        } else {
+            val scale = maxSide.toFloat() / maxOf(w, h).toFloat()
+            val scaledW = (w * scale).toInt().coerceAtLeast(1)
+            val scaledH = (h * scale).toInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(rawBitmap, scaledW, scaledH, true).also {
+                if (it != rawBitmap) rawBitmap.recycle()
+            }
+        }
+    }
+
     override fun onDestroy() {
+        artworkLoadJob?.cancel()
+        carMediaSession?.isActive = false
+        carMediaSession?.release()
+        carMediaSession = null
         MediaNotificationService.mediaCallbacks = null
         MusicPlaybackService.mediaControlListener = null
         try {
