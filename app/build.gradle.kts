@@ -11,8 +11,7 @@ android {
     defaultConfig {
         applicationId = "com.tohsoft.music.mp3.mp3playerpro"
         minSdk = 21
-        val isCarAndroid9 = project.findProperty("carAndroid9")?.toString()?.toBoolean() == true
-        targetSdk = if (isCarAndroid9) 28 else 34
+        targetSdk = 34
 
         // Автоматическое версионирование: при сборке на GitHub Actions подставляются переменные среды
         val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
@@ -25,6 +24,22 @@ android {
         multiDexEnabled = true
         vectorDrawables {
             useSupportLibrary = true
+        }
+    }
+
+    flavorDimensions += "edition"
+    productFlavors {
+        create("standard") {
+            dimension = "edition"
+            targetSdk = 34
+            buildConfigField("boolean", "IS_CAR_EDITION", "false")
+            buildConfigField("String", "EDITION_NAME", "\"Standard\"")
+        }
+        create("car") {
+            dimension = "edition"
+            targetSdk = 28
+            buildConfigField("boolean", "IS_CAR_EDITION", "true")
+            buildConfigField("String", "EDITION_NAME", "\"Car\"")
         }
     }
 

@@ -1,4 +1,4 @@
-name: Build & Release MP3 Player Pro
+name: Build & Dual Release MP3 Player Pro
 
 on:
   push:
@@ -6,10 +6,11 @@ on:
       - main
     tags:
       - 'v*'
+      - '!v*-car'
   workflow_dispatch:
     inputs:
       version_name:
-        description: 'Версия для сборки (напр. 1.0.0)'
+        description: 'Версия для двойного релиза (напр. 1.0.0)'
         required: true
         default: '1.0.0'
       is_prerelease:
@@ -22,7 +23,7 @@ permissions:
 
 jobs:
   build:
-    name: Build Android Release APK & AAB
+    name: Build Standard & Car Releases
     runs-on: ubuntu-latest
 
     steps:
@@ -58,6 +59,7 @@ jobs:
           else
             VER="1.0.0"
           fi
+          VER="${VER%-car}"
           IS_PRE="false"
           if [[ "$VER" == *beta* ]] || [[ "$VER" == *alpha* ]] || [[ "$VER" == *rc* ]] || [[ "${{ github.event.inputs.is_prerelease }}" == "true" ]]; then
             IS_PRE="true"
@@ -67,80 +69,135 @@ jobs:
           echo "Determined version: $VER (prerelease=$IS_PRE)"
 
       - name: 🧪 Run Unit Tests
-        run: ./gradlew testDebugUnitTest --stacktrace
+        run: ./gradlew testStandardDebugUnitTest --stacktrace
 
-      - name: 🔨 Build Universal Release APK & AAB
+      - name: 📱 Build Standard Edition (APK & AAB, targetSdk 34)
         env:
           VERSION_NAME: ${{ env.VERSION_NAME }}
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
-        run: ./gradlew assembleRelease bundleRelease --stacktrace
+        run: ./gradlew assembleStandardRelease bundleStandardRelease --stacktrace
 
-      - name: ✍️ Sign Android Release APK
+      - name: 🚗 Build Car Head Unit Edition (APK, targetSdk 28)
+        env:
+          VERSION_NAME: ${{ env.VERSION_NAME }}
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+        run: ./gradlew assembleCarRelease --stacktrace
+
+      - name: ✍️ Sign Standard APK (Release Keystore if configured)
         uses: r0adkll/sign-android-release@v1
-        id: sign_app
+        id: sign_standard
         with:
-          releaseDirectory: app/build/outputs/apk/release
+          releaseDirectory: app/build/outputs/apk/standard/release
           signingKey: ${{ secrets.SIGNING_KEY }}
           alias: ${{ secrets.KEY_ALIAS }}
           keyStorePassword: ${{ secrets.KEY_STORE_PASSWORD }}
           keyPassword: ${{ secrets.KEY_PASSWORD }}
         continue-on-error: true
 
-      - name: 📦 Collect Universal APK & AAB
+      - name: ✍️ Sign Car APK (Release Keystore if configured)
+        uses: r0adkll/sign-android-release@v1
+        id: sign_car
+        with:
+          releaseDirectory: app/build/outputs/apk/car/release
+          signingKey: ${{ secrets.SIGNING_KEY }}
+          alias: ${{ secrets.KEY_ALIAS }}
+          keyStorePassword: ${{ secrets.KEY_STORE_PASSWORD }}
+          keyPassword: ${{ secrets.KEY_PASSWORD }}
+        continue-on-error: true
+
+      - name: 📦 Collect Standard & Car Artifacts
         run: |
-          mkdir -p release-artifacts
-          if ls app/build/outputs/apk/release/*-signed.apk 1> /dev/null 2>&1; then
-            cp app/build/outputs/apk/release/*-signed.apk release-artifacts/MP3PlayerPro.apk
-          elif ls app/build/outputs/apk/release/*.apk 1> /dev/null 2>&1; then
-            cp app/build/outputs/apk/release/*.apk release-artifacts/MP3PlayerPro.apk
+          mkdir -p release-standard release-car
+          if ls app/build/outputs/apk/standard/release/*-signed.apk 1> /dev/null 2>&1; then
+            cp app/build/outputs/apk/standard/release/*-signed.apk release-standard/MP3PlayerPro.apk
+            echo "CUSTOM_SIGNED_STANDARD=true" >> $GITHUB_ENV
+          else
+            cp app/build/outputs/apk/standard/release/*.apk release-standard/MP3PlayerPro.apk
           fi
-          if ls app/build/outputs/bundle/release/*.aab 1> /dev/null 2>&1; then
-            cp app/build/outputs/bundle/release/*.aab release-artifacts/MP3PlayerPro.aab
+          if ls app/build/outputs/bundle/standardRelease/*.aab 1> /dev/null 2>&1; then
+            cp app/build/outputs/bundle/standardRelease/*.aab release-standard/MP3PlayerPro.aab
+          fi
+          if ls app/build/outputs/apk/car/release/*-signed.apk 1> /dev/null 2>&1; then
+            cp app/build/outputs/apk/car/release/*-signed.apk release-car/MP3PlayerPro-Car.apk
+            echo "CUSTOM_SIGNED_CAR=true" >> $GITHUB_ENV
+          else
+            cp app/build/outputs/apk/car/release/*.apk release-car/MP3PlayerPro-Car.apk
           fi
 
-      - name: 🚗 Build Car Head Unit APK (Android 9 / API 28)
-        env:
-          VERSION_NAME: ${{ env.VERSION_NAME }}
-          GITHUB_RUN_NUMBER: ${{ github.run_number }}
-        run: |
-          ./gradlew assembleRelease -PcarAndroid9=true --stacktrace
-          cp app/build/outputs/apk/release/app-release.apk release-artifacts/MP3PlayerPro-Car.apk
-
-      - name: 🔍 Verify & Align APKs for Android 9+ Compatibility
+      - name: 🔍 Verify & Align Both APKs (Android 9+ Compatibility)
         run: |
           BUILD_TOOLS=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
           echo "Using build-tools: $BUILD_TOOLS"
-          for APK in release-artifacts/*.apk; do
+          sign_and_verify() {
+            local APK="$1"
+            local IS_CUSTOM="$2"
             echo "=== Aligning & verifying $APK ==="
-            if [ -f "$HOME/.android/debug.keystore" ]; then
+            if [ "$IS_CUSTOM" != "true" ] && [ -f "$HOME/.android/debug.keystore" ]; then
               "$BUILD_TOOLS/zipalign" -f -p 4 "$APK" "${APK}.aligned"
               mv "${APK}.aligned" "$APK"
               "$BUILD_TOOLS/apksigner" sign                 --ks "$HOME/.android/debug.keystore"                 --ks-pass pass:android                 --ks-key-alias androiddebugkey                 --key-pass pass:android                 --v1-signing-enabled true                 --v2-signing-enabled true                 --v3-signing-enabled false                 --v4-signing-enabled false                 --min-sdk-version 21                 "$APK"
             fi
             "$BUILD_TOOLS/apksigner" verify --verbose --min-sdk-version 21 --max-sdk-version 28 "$APK"
             "$BUILD_TOOLS/aapt2" dump badging "$APK" | head -n 5
-          done
+          }
+          sign_and_verify "release-standard/MP3PlayerPro.apk" "${CUSTOM_SIGNED_STANDARD:-false}"
+          sign_and_verify "release-car/MP3PlayerPro-Car.apk" "${CUSTOM_SIGNED_CAR:-false}"
 
-      - name: 🚀 Upload Artifacts to Job
+      - name: 🚀 Upload Standard Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: MP3PlayerPro-v${{ env.VERSION_NAME }}
-          path: release-artifacts/*
+          name: MP3PlayerPro-Standard-v${{ env.VERSION_NAME }}
+          path: release-standard/*
 
-      - name: 🌐 Create GitHub Release
+      - name: 🚀 Upload Car Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: MP3PlayerPro-Car-v${{ env.VERSION_NAME }}
+          path: release-car/*
+
+      - name: 📱 Publish Standard GitHub Release
         uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         with:
-          tag_name: ${{ github.ref_name || format('v{0}', env.VERSION_NAME) }}
+          tag_name: v${{ env.VERSION_NAME }}
           name: MP3 Player Pro v${{ env.VERSION_NAME }}
           draft: false
           prerelease: ${{ env.IS_PRERELEASE == 'true' }}
-          files: release-artifacts/*
+          make_latest: true
+          files: release-standard/*
           generate_release_notes: true
           body: |
-            ### 🎵 MP3 Player Pro v${{ env.VERSION_NAME }}
+            ### 📱 MP3 Player Pro v${{ env.VERSION_NAME }} (Обычная версия)
 
-            #### 📦 Файлы для установки:
-            * **Для смартфонов и планшетов (Android 9–15):** `MP3PlayerPro.apk`
-            * **Для автомобильных ГУ (Android 9):** `MP3PlayerPro-Car.apk`
-            * **Для Google Play Console:** `MP3PlayerPro.aab`
+            Версия для смартфонов и планшетов (**Android 9–15**, `targetSdk 34`).
+
+            #### 📦 Файлы:
+            * **`MP3PlayerPro.apk`** — установка на смартфон / планшет
+            * **`MP3PlayerPro.aab`** — пакет для Google Play Console
+
+            > 🚗 Для автомобильного ГУ (Android 9) используйте отдельный релиз: **MP3 Player Pro Car v${{ env.VERSION_NAME }}** (`v${{ env.VERSION_NAME }}-car`).
+
+      - name: 🚗 Publish Car Head Unit GitHub Release
+        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        with:
+          tag_name: v${{ env.VERSION_NAME }}-car
+          target_commitish: ${{ github.sha }}
+          name: MP3 Player Pro Car v${{ env.VERSION_NAME }}
+          draft: false
+          prerelease: ${{ env.IS_PRERELEASE == 'true' }}
+          make_latest: false
+          files: release-car/*
+          body: |
+            ### 🚗 MP3 Player Pro Car v${{ env.VERSION_NAME }} (Для автомобильного ГУ)
+
+            Специальная сборка для автомобильных головных устройств (**Android 9+**, нативный `targetSdk 28`, чистая подпись v1+v2).
+
+            #### 📦 Файл для установки:
+            * **`MP3PlayerPro-Car.apk`**
+
+            #### ✨ Особенности сборки для ГУ:
+            * Нативный `targetSdk 28` и чистая подпись v1+v2 без лишних метаданных — устанавливается на ГУ без ошибки синтаксического анализа.
+            * Поддержка аппаратных кнопок на руле (`Play/Pause`, `Next`, `Previous`).
+            * Экран ГУ не гаснет во время работы плеера, отключено случайное переключение от тряски и камера-островок.
+            * Прямое сохранение и загрузка резервной копии настроек через `Download/` без системного `DocumentsUI`.

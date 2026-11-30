@@ -17,6 +17,8 @@ import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import android.os.Bundle
+import android.view.KeyEvent
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -108,11 +110,16 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (BuildConfig.IS_CAR_EDITION) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
 
         viewModel = ViewModelProvider(this)[MusicPlayerViewModel::class.java]
 
-        sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-        accelerometer = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        if (!BuildConfig.IS_CAR_EDITION) {
+            sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+            accelerometer = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        }
 
         checkAndRequestPermissions()
 
@@ -290,10 +297,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     onConfirmDeleteSong = { viewModel.confirmDeleteSong() },
                     onDismissDeleteSong = { viewModel.dismissDeleteDialog() },
                     onExportSettingsBackup = {
-                        try {
-                            exportBackupLauncher.launch("mp3player_pro_backup.json")
-                        } catch (_: Exception) {
-                            // Fallback для ГУ (например, Changan Android 9), где вырезан com.android.documentsui
+                        val saveDirectlyToDownload = {
                             try {
                                 val fallbackDir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
                                     .takeIf { it.exists() && it.canWrite() }
@@ -303,15 +307,21 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                                 viewModel.exportSettingsBackup(Uri.fromFile(outFile))
                                 Toast.makeText(this, "Сохранено в ${outFile.absolutePath}", Toast.LENGTH_LONG).show()
                             } catch (_: Exception) {
-                                Toast.makeText(this, "Не удалось сохранить резервную копию (DocumentsUI отсутствует)", Toast.LENGTH_LONG).show()
+                                Toast.makeText(this, "Не удалось сохранить резервную копию", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                        if (BuildConfig.IS_CAR_EDITION) {
+                            saveDirectlyToDownload()
+                        } else {
+                            try {
+                                exportBackupLauncher.launch("mp3player_pro_backup.json")
+                            } catch (_: Exception) {
+                                saveDirectlyToDownload()
                             }
                         }
                     },
                     onImportSettingsBackup = {
-                        try {
-                            importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-                        } catch (_: Exception) {
-                            // Fallback для ГУ без com.android.documentsui: читаем из Download/mp3player_pro_backup.json
+                        val loadDirectlyFromDownload = {
                             try {
                                 val candidates = listOfNotNull(
                                     java.io.File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "mp3player_pro_backup.json"),
@@ -326,7 +336,16 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                                     Toast.makeText(this, "Положите mp3player_pro_backup.json в папку Download", Toast.LENGTH_LONG).show()
                                 }
                             } catch (_: Exception) {
-                                Toast.makeText(this, "Не удалось открыть файл настроек (DocumentsUI отсутствует)", Toast.LENGTH_LONG).show()
+                                Toast.makeText(this, "Не удалось открыть файл настроек", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                        if (BuildConfig.IS_CAR_EDITION) {
+                            loadDirectlyFromDownload()
+                        } else {
+                            try {
+                                importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                            } catch (_: Exception) {
+                                loadDirectlyFromDownload()
                             }
                         }
                     },
@@ -389,7 +408,36 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         } catch (_: Exception) {}
     }
 
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                    viewModel.togglePlayPause()
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                    if (!viewModel.uiState.value.isPlaying) viewModel.togglePlayPause()
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                    if (viewModel.uiState.value.isPlaying) viewModel.togglePlayPause()
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_NEXT -> {
+                    viewModel.nextSong()
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
+                    viewModel.prevSong()
+                    return true
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onSensorChanged(event: SensorEvent) {
+        if (BuildConfig.IS_CAR_EDITION) return
         if (event.sensor.type == Sensor.TYPE_ACCELEROMETER) {
             if (!viewModel.uiState.value.shakeToSkip) return
             val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -479,8 +527,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 }
             } catch (ignored: Exception) {}
 
-            // Показываем плавающий Dynamic Island у фронтальной камеры
-            if (state.isPlaying && (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this))) {
+            // Показываем плавающий Dynamic Island у фронтальной камеры (только в обычной версии)
+            if (!BuildConfig.IS_CAR_EDITION && state.isPlaying && (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this))) {
                 val intent = Intent(this, DynamicIslandOverlayService::class.java).apply {
                     action = DynamicIslandOverlayService.ACTION_SHOW
                     putExtra(DynamicIslandOverlayService.EXTRA_TITLE, state.currentSong.title)

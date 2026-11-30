@@ -2051,7 +2051,8 @@ fun SettingsTabContent(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text("MP3 Player Pro", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-            Text("Версия $appVerName (сборка $appVerCode)", color = ColorTextMuted, fontSize = 13.sp)
+            val editionTag = if (com.tohsoft.music.BuildConfig.IS_CAR_EDITION) " Car" else ""
+            Text("Версия $appVerName$editionTag (сборка $appVerCode)", color = ColorTextMuted, fontSize = 13.sp)
         }
     }
 }
