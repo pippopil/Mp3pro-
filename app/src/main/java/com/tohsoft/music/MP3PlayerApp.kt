@@ -29,7 +29,7 @@ class MP3PlayerApp : Application() {
             }
             val media3Channel = NotificationChannel(
                 "mp3_pro_media_session_channel",
-                "MP3 Player Pro (Media3)",
+                "MP3 Player Pro",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
                 description = "Управление воспроизведением, обложка и перемотка для Android 14+"

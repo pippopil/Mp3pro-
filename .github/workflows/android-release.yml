@@ -1,21 +1,21 @@
-name: Build & Release Android Beta / Production
+name: Build & Release MP3 Player Pro
 
 on:
   push:
     branches:
       - main
     tags:
-      - 'v*' # Срабатывает при создании тега, например: v1.0.0-beta01, v1.0.0, v2.0-rc1
+      - 'v*'
   workflow_dispatch:
     inputs:
       version_name:
-        description: 'Имя версии для сборки (напр. 1.0.0-beta01)'
+        description: 'Версия для сборки (напр. 1.0.0)'
         required: true
-        default: '1.0.0-beta01'
+        default: '1.0.0'
       is_prerelease:
-        description: 'Пометить как предрелиз (Beta)?'
+        description: 'Пометить как предрелиз?'
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: write
@@ -56,22 +56,25 @@ jobs:
           elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF#refs/tags/v}"
           else
-            VER="1.0.0-beta${{ github.run_number }}"
+            VER="1.0.0"
+          fi
+          IS_PRE="false"
+          if [[ "$VER" == *beta* ]] || [[ "$VER" == *alpha* ]] || [[ "$VER" == *rc* ]] || [[ "${{ github.event.inputs.is_prerelease }}" == "true" ]]; then
+            IS_PRE="true"
           fi
           echo "VERSION_NAME=$VER" >> $GITHUB_ENV
-          echo "Determined version: $VER"
+          echo "IS_PRERELEASE=$IS_PRE" >> $GITHUB_ENV
+          echo "Determined version: $VER (prerelease=$IS_PRE)"
 
-      # Автоматический прогон Unit-тестов DSP и сборка Release APK / AAB
       - name: 🧪 Run Unit Tests
         run: ./gradlew testDebugUnitTest --stacktrace
 
-      - name: 🔨 Build Universal Release APK & AAB (Android 9-15)
+      - name: 🔨 Build Universal Release APK & AAB
         env:
           VERSION_NAME: ${{ env.VERSION_NAME }}
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
         run: ./gradlew assembleRelease bundleRelease --stacktrace
 
-      # Если настроена подпись через GitHub Secrets (или подпись debug-ключом для быстрого тестирования)
       - name: ✍️ Sign Android Release APK
         uses: r0adkll/sign-android-release@v1
         id: sign_app
@@ -87,28 +90,28 @@ jobs:
         run: |
           mkdir -p release-artifacts
           if ls app/build/outputs/apk/release/*-signed.apk 1> /dev/null 2>&1; then
-            cp app/build/outputs/apk/release/*-signed.apk release-artifacts/MP3PlayerPro-${{ env.VERSION_NAME }}.apk
+            cp app/build/outputs/apk/release/*-signed.apk release-artifacts/MP3PlayerPro.apk
           elif ls app/build/outputs/apk/release/*.apk 1> /dev/null 2>&1; then
-            cp app/build/outputs/apk/release/*.apk release-artifacts/MP3PlayerPro-${{ env.VERSION_NAME }}.apk
+            cp app/build/outputs/apk/release/*.apk release-artifacts/MP3PlayerPro.apk
           fi
           if ls app/build/outputs/bundle/release/*.aab 1> /dev/null 2>&1; then
-            cp app/build/outputs/bundle/release/*.aab release-artifacts/MP3PlayerPro-${{ env.VERSION_NAME }}.aab
+            cp app/build/outputs/bundle/release/*.aab release-artifacts/MP3PlayerPro.aab
           fi
 
-      - name: 🚗 Build Dedicated Car Head Unit APK (Android 9 / API 28, Changan spm8666p1)
+      - name: 🚗 Build Car Head Unit APK (Android 9 / API 28)
         env:
           VERSION_NAME: ${{ env.VERSION_NAME }}
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
         run: |
           ./gradlew assembleRelease -PcarAndroid9=true --stacktrace
-          cp app/build/outputs/apk/release/app-release.apk release-artifacts/MP3PlayerPro-Car-Android9.apk
+          cp app/build/outputs/apk/release/app-release.apk release-artifacts/MP3PlayerPro-Car.apk
 
-      - name: 🔍 Verify & Align APKs for Android 9 (API 28) Compatibility
+      - name: 🔍 Verify & Align APKs for Android 9+ Compatibility
         run: |
           BUILD_TOOLS=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
           echo "Using build-tools: $BUILD_TOOLS"
           for APK in release-artifacts/*.apk; do
-            echo "=== Aligning & verifying $APK for Android 9 (minSdk 21, maxSdk 28) ==="
+            echo "=== Aligning & verifying $APK ==="
             if [ -f "$HOME/.android/debug.keystore" ]; then
               "$BUILD_TOOLS/zipalign" -f -p 4 "$APK" "${APK}.aligned"
               mv "${APK}.aligned" "$APK"
@@ -121,29 +124,23 @@ jobs:
       - name: 🚀 Upload Artifacts to Job
         uses: actions/upload-artifact@v4
         with:
-          name: MP3PlayerPro-${{ env.VERSION_NAME }}
+          name: MP3PlayerPro-v${{ env.VERSION_NAME }}
           path: release-artifacts/*
 
-      # Автоматическое создание GitHub Release
-      - name: 🌐 Create GitHub Release with APK & AAB
+      - name: 🌐 Create GitHub Release
         uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         with:
           tag_name: ${{ github.ref_name || format('v{0}', env.VERSION_NAME) }}
-          name: MP3 Player Pro v${{ env.VERSION_NAME }} (Beta)
+          name: MP3 Player Pro v${{ env.VERSION_NAME }}
           draft: false
-          prerelease: true
+          prerelease: ${{ env.IS_PRERELEASE == 'true' }}
           files: release-artifacts/*
           generate_release_notes: true
           body: |
-            ### 📱 MP3 Player Pro — Бета-версия v${{ env.VERSION_NAME }}
-            
+            ### 🎵 MP3 Player Pro v${{ env.VERSION_NAME }}
+
             #### 📦 Файлы для установки:
-            * **APK для ГУ автомобиля (Android 9 / Changan CS55Plus):** `MP3PlayerPro-Car-Android9.apk` *(targetSdk 28, подпись v1+v2, короткое имя)*
-            * **Универсальный APK (Android 9–15, смартфоны):** `MP3PlayerPro-${{ env.VERSION_NAME }}.apk`
-            * **AAB (для Google Play Console):** `MP3PlayerPro-${{ env.VERSION_NAME }}.aab`
-            
-            #### ✨ Что исправлено для ГУ (Android 9 / spm8666p1_64_car):
-            * 🚗 Отдельная сборка `MP3PlayerPro-Car-Android9.apk` с нативным `targetSdk = 28` (Android 9) и чистой подписью v1+v2 + `zipalign`.
-            * 🔧 Отключено сокращение имён ресурсов AGP 8.5 и убран лишний блок Dependency Metadata из APK Signing Block.
-            * 💾 Добавлен fallback сохранения/загрузки резервной копии в `Download/` при отсутствии системного `com.android.documentsui`.
+            * **Для смартфонов и планшетов (Android 9–15):** `MP3PlayerPro.apk`
+            * **Для автомобильных ГУ (Android 9):** `MP3PlayerPro-Car.apk`
+            * **Для Google Play Console:** `MP3PlayerPro.aab`

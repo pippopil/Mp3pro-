@@ -258,7 +258,7 @@ class MediaNotificationService : MediaSessionService() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "MP3 Player Pro (Media3)",
+                "MP3 Player Pro",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
                 description = "Управление воспроизведением, обложка и перемотка для Android 14+"

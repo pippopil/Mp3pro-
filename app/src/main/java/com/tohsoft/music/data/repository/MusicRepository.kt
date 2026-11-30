@@ -372,18 +372,18 @@ class MusicRepository(private val context: Context) {
                 e.printStackTrace()
             }
         }
-        // Дефолтные готовые плейлисты для Changan, Яндекс Музыки и Избранного
+        // Готовые плейлисты по умолчанию
         val defaultList = listOf(
             com.tohsoft.music.data.model.UserPlaylist(
                 id = "pl-yandex",
-                name = "🟡 Яндекс Музыка (Офлайн)",
+                name = "🟡 Яндекс Музыка",
                 icon = "🟡",
                 colorHex = "#FFCC00",
                 songIds = listOf(-103L, -104L, -106L)
             ),
             com.tohsoft.music.data.model.UserPlaylist(
-                id = "pl-changan",
-                name = "🚗 В авто Changan UNI-S",
+                id = "pl-road",
+                name = "🚗 В дорогу",
                 icon = "🚗",
                 colorHex = "#00C996",
                 songIds = listOf(-101L, -102L, -105L)

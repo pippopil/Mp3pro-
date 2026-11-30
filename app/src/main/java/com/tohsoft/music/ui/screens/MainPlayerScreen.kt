@@ -2034,7 +2034,7 @@ fun SettingsTabContent(
                     @Suppress("DEPRECATION")
                     context.packageManager.getPackageInfo(context.packageName, 0)
                 }
-                val ver = pInfo.versionName ?: "1.0.0-beta14"
+                val ver = pInfo.versionName ?: "1.0.0"
                 val code = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
                     pInfo.longVersionCode
                 } else {
@@ -2043,7 +2043,7 @@ fun SettingsTabContent(
                 }
                 Pair(ver, code)
             } catch (e: Exception) {
-                Pair("1.0.0-beta20", 20L)
+                Pair("1.0.0", 100L)
             }
         }
         Column(
@@ -2051,7 +2051,7 @@ fun SettingsTabContent(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text("MP3 Player Pro", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-            Text("Версия приложения: v$appVerName (Сборка $appVerCode)", color = ColorTextMuted, fontSize = 13.sp)
+            Text("Версия $appVerName (сборка $appVerCode)", color = ColorTextMuted, fontSize = 13.sp)
         }
     }
 }
@@ -3101,7 +3101,11 @@ fun FoldersTabContent(
                     Spacer(Modifier.width(12.dp))
                     Column {
                         Text(
-                            text = if (selectedFolder == "YandexMusic") "Яндекс Музыка — Мне нравится (Скачанные)" else selectedFolder,
+                            text = when (selectedFolder) {
+                                "YandexMusic" -> "Яндекс Музыка — Мне нравится"
+                                "ChanganUSB" -> "USB-накопитель"
+                                else -> selectedFolder
+                            },
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
                             fontSize = 15.sp
@@ -3109,7 +3113,7 @@ fun FoldersTabContent(
                         val folderPath = when (selectedFolder) {
                             "YandexMusic" -> "/storage/emulated/0/Music/YandexMusic/Мне нравится/"
                             "Download" -> "/storage/emulated/0/Download/"
-                            "ChanganUSB" -> "/storage/usbotg/Music/ (ГУ Авто)"
+                            "ChanganUSB" -> "/storage/usbotg/Music/"
                             else -> "/storage/emulated/0/Music/$selectedFolder/"
                         }
                         Text(folderPath, color = ColorTextMuted, fontSize = 10.sp)
@@ -3248,13 +3252,13 @@ fun FoldersTabContent(
                 val displayName = when (fKey) {
                     "YandexMusic" -> "Яндекс Музыка — Мне нравится"
                     "Download" -> "Загрузки (Download)"
-                    "ChanganUSB" -> "Флешка Changan UNI-S (USB)"
+                    "ChanganUSB" -> "USB-накопитель"
                     else -> "Папка: $fKey"
                 }
                 val pathHint = when (fKey) {
                     "YandexMusic" -> "/storage/emulated/0/Music/YandexMusic/Мне нравится/"
                     "Download" -> "/storage/emulated/0/Download/"
-                    "ChanganUSB" -> "/storage/usbotg/Music/ (Авто)"
+                    "ChanganUSB" -> "/storage/usbotg/Music/"
                     else -> "/storage/emulated/0/Music/$fKey/"
                 }
 
@@ -3594,7 +3598,7 @@ fun CreatePlaylistDialog(
     var name by remember { mutableStateOf("") }
     var selectedIcon by remember { mutableStateOf("🎵") }
     val icons = listOf("🎵", "❤️", "🚗", "🟡", "🔥", "⚡", "🎧", "🌟")
-    val presets = listOf("В авто Changan", "Яндекс Любимое", "Мой микс", "Спорт & Драйв")
+    val presets = listOf("В дорогу", "Яндекс Любимое", "Мой микс", "Спорт & Драйв")
 
     AlertDialog(
         onDismissRequest = onDismiss,
