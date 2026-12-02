@@ -146,6 +146,34 @@ class MediaNotificationService : MediaSessionService() {
                 val cb = mediaCallbacks
                 if (cb != null) cb.onPrev() else super.seekToPreviousMediaItem()
             }
+
+            override fun setMediaItem(mediaItem: MediaItem) {
+                val sid = mediaItem.mediaId.removePrefix(PREFIX_SONG).toLongOrNull()
+                if (sid != null && mediaCallbacks != null) {
+                    mediaCallbacks?.onPlaySongFromAuto(sid, lastAutoContextType, lastAutoContextId)
+                    return
+                }
+                super.setMediaItem(mediaItem)
+            }
+
+            override fun setMediaItems(mediaItems: MutableList<MediaItem>, resetPosition: Boolean) {
+                val sid = mediaItems.firstOrNull()?.mediaId?.removePrefix(PREFIX_SONG)?.toLongOrNull()
+                if (sid != null && mediaCallbacks != null) {
+                    mediaCallbacks?.onPlaySongFromAuto(sid, lastAutoContextType, lastAutoContextId)
+                    return
+                }
+                super.setMediaItems(mediaItems, resetPosition)
+            }
+
+            override fun setMediaItems(mediaItems: MutableList<MediaItem>, startIndex: Int, startPositionMs: Long) {
+                val target = mediaItems.getOrNull(startIndex.coerceAtLeast(0)) ?: mediaItems.firstOrNull()
+                val sid = target?.mediaId?.removePrefix(PREFIX_SONG)?.toLongOrNull()
+                if (sid != null && mediaCallbacks != null) {
+                    mediaCallbacks?.onPlaySongFromAuto(sid, lastAutoContextType, lastAutoContextId)
+                    return
+                }
+                super.setMediaItems(mediaItems, startIndex, startPositionMs)
+            }
         }
 
         val openIntent = Intent(this, MainActivity::class.java).apply {

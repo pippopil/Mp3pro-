@@ -8,6 +8,8 @@ import android.media.AudioAttributes as AndroidAudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.audiofx.AudioEffect
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -167,7 +169,10 @@ data class PlayerUiState(
     val updateStatusText: String = "",
     val pendingInstallApkPath: String? = null,
     // Crash Logs in Download/
-    val crashLogSummary: String = ""
+    val crashLogSummary: String = "",
+    // Выборочное скачивание отдельных треков Яндекс Музыки в MP3
+    val downloadingSongIds: Set<Long> = emptySet(),
+    val downloadProgressBySongId: Map<Long, Int> = emptyMap()
 )
 
 enum class RepeatMode {
@@ -189,6 +194,9 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     )
     private var streamResolveJob: Job? = null
     private var prefetchJob: Job? = null
+    private var lastSkipDirection: Int = 1
+    private var consecutiveStreamSkipCount: Int = 0
+    private val onlineStreamSchemes = setOf("yandex", "vk", "soundcloud", "streamquery", "http", "https")
     private val settingsBackupManager = SettingsBackupManager(application)
     private val audiophileDspProcessor = AudiophileDSPProcessor()
 
@@ -511,6 +519,9 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) {
+                    if (exoPlayer.playWhenReady) {
+                        consecutiveStreamSkipCount = 0
+                    }
                     val sessionId = exoPlayer.audioSessionId
                     if (sessionId > 0) {
                         bindAudioSession(sessionId)
@@ -535,6 +546,15 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 error.printStackTrace()
+                val failedSong = _uiState.value.currentSong
+                val isNetworkError = error.errorCode in 2000..2999
+                if (failedSong != null && (isOnlineStreamSong(failedSong) || isNetworkError)) {
+                    handleStreamingPlaybackFailure(
+                        failedSong = failedSong,
+                        reason = error.message ?: "потеря сети"
+                    )
+                    return
+                }
                 _uiState.update {
                     it.copy(
                         isPlaying = false,
@@ -829,8 +849,141 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun playSong(song: Song) {
+    private fun isOnlineStreamSong(song: Song): Boolean {
+        val scheme = song.contentUri.scheme?.lowercase() ?: return false
+        return scheme in onlineStreamSchemes
+    }
+
+    private fun isOnlineOnlyTrack(song: Song): Boolean {
+        if (!isOnlineStreamSong(song)) return false
+        val cacheKey = StreamCacheManager.cacheKeyForSong(song)
+        if (!cacheKey.isNullOrBlank() && StreamCacheManager.isTrackFullyCached(getApplication(), cacheKey)) {
+            return false
+        }
+        return true
+    }
+
+    private fun isNetworkAvailable(): Boolean {
+        return try {
+            val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return true
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val activeNet = cm.activeNetwork ?: return false
+                val caps = cm.getNetworkCapabilities(activeNet) ?: return false
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))
+            } else {
+                @Suppress("DEPRECATION")
+                cm.activeNetworkInfo?.isConnected == true
+            }
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    private fun findNextPlayableCandidate(
+        fromSong: Song,
+        direction: Int = lastSkipDirection,
+        offlineOnly: Boolean = false
+    ): Song? {
+        val list = _uiState.value.filteredSongs
+        if (list.isEmpty()) return null
+        val step = if (direction < 0) -1 else 1
+        val startIdx = list.indexOfFirst { it.id == fromSong.id }.let { if (it == -1) 0 else it }
+
+        if (_uiState.value.isShuffle && offlineOnly) {
+            val offlinePool = list.filter { it.id != fromSong.id && !isOnlineOnlyTrack(it) }
+            if (offlinePool.isNotEmpty()) return offlinePool.random()
+            return null
+        }
+
+        for (offset in 1 until list.size) {
+            val idx = ((startIdx + offset * step) % list.size + list.size) % list.size
+            val candidate = list[idx]
+            if (!offlineOnly || !isOnlineOnlyTrack(candidate)) {
+                return candidate
+            }
+        }
+        return null
+    }
+
+    private fun handleStreamingPlaybackFailure(failedSong: Song, reason: String) {
+        val list = _uiState.value.filteredSongs
+        consecutiveStreamSkipCount++
+        val looksOffline = !isNetworkAvailable() ||
+            consecutiveStreamSkipCount >= 2 ||
+            reason.contains("Unable to resolve host", ignoreCase = true) ||
+            reason.contains("timeout", ignoreCase = true) ||
+            reason.contains("connect", ignoreCase = true) ||
+            reason.contains("network", ignoreCase = true) ||
+            reason.contains("сети", ignoreCase = true) ||
+            reason.contains("IO", ignoreCase = true)
+
+        // Сначала ищем ближайший офлайн-трек (скачанный MP3, локальный файл или трек из дискового кэша)
+        val offlineCandidate = findNextPlayableCandidate(
+            fromSong = failedSong,
+            direction = lastSkipDirection,
+            offlineOnly = true
+        )
+        if (looksOffline && offlineCandidate != null) {
+            consecutiveStreamSkipCount = 0
+            _uiState.update {
+                it.copy(
+                    statusToastMessage = "Нет сети — пропущен онлайн-трек, играет: ${offlineCandidate.title}"
+                )
+            }
+            playSong(offlineCandidate, isAutoNavigation = true)
+            return
+        }
+
+        // Если сеть ещё есть (сбой на конкретном треке) — пробуем следующий трек с защитой от бесконечного цикла
+        val maxSkips = list.size.coerceAtMost(8)
+        if (!looksOffline && consecutiveStreamSkipCount < maxSkips) {
+            val nextCandidate = findNextPlayableCandidate(
+                fromSong = failedSong,
+                direction = lastSkipDirection,
+                offlineOnly = false
+            )
+            if (nextCandidate != null && nextCandidate.id != failedSong.id) {
+                _uiState.update {
+                    it.copy(statusToastMessage = "Пропущен недоступный трек: ${failedSong.title}")
+                }
+                playSong(nextCandidate, isAutoNavigation = true)
+                return
+            }
+        }
+
+        // Если есть хотя бы какой-то офлайн-трек в списке — переключаемся на него вместо остановки с ошибкой
+        if (offlineCandidate != null) {
+            consecutiveStreamSkipCount = 0
+            _uiState.update {
+                it.copy(
+                    statusToastMessage = "Нет сети — переключено на офлайн-трек: ${offlineCandidate.title}"
+                )
+            }
+            playSong(offlineCandidate, isAutoNavigation = true)
+            return
+        }
+
+        // В текущем списке вообще нет локальных/кэшированных треков — останавливаем аккуратно без ошибки
+        consecutiveStreamSkipCount = 0
+        exoPlayer.pause()
+        _uiState.update {
+            it.copy(
+                isPlaying = false,
+                statusToastMessage = "Нет сети: все треки в списке только онлайн. Скачайте нужные (⬇) или выберите «Локальные»."
+            )
+        }
+    }
+
+    fun playSong(song: Song, isAutoNavigation: Boolean = false) {
         streamResolveJob?.cancel()
+        if (!isAutoNavigation) {
+            consecutiveStreamSkipCount = 0
+        }
         val appCtx = getApplication<Application>()
         val scheme = song.contentUri.scheme?.lowercase()
         val cacheKey = StreamCacheManager.cacheKeyForSong(song)
@@ -842,6 +995,31 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         ) {
             startPlaybackWithUri(song, Uri.parse("https://cache.local/$cacheKey"))
             prefetchNextStreamingTrack(song)
+            return
+        }
+
+        // Автопропуск онлайн-треков при отсутствии сети: сразу прыгаем на ближайший локальный/скачанный/кэшированный трек
+        if (isOnlineOnlyTrack(song) && !isNetworkAvailable()) {
+            val offlineCandidate = findNextPlayableCandidate(
+                fromSong = song,
+                direction = lastSkipDirection,
+                offlineOnly = true
+            )
+            if (offlineCandidate != null && offlineCandidate.id != song.id) {
+                _uiState.update {
+                    it.copy(statusToastMessage = "Нет сети — пропущен онлайн-трек, играет: ${offlineCandidate.title}")
+                }
+                playSong(offlineCandidate, isAutoNavigation = true)
+            } else {
+                exoPlayer.pause()
+                _uiState.update {
+                    it.copy(
+                        currentSong = song,
+                        isPlaying = false,
+                        statusToastMessage = "Нет сети: трек только онлайн. Скачайте нужные треки (⬇) для работы без интернета."
+                    )
+                }
+            }
             return
         }
 
@@ -863,9 +1041,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             streamResolveJob = viewModelScope.launch {
                 val savedToken = resolveActiveYandexToken()
                 if (savedToken.isBlank() || yandexTrackId.isBlank()) {
-                    _uiState.update {
-                        it.copy(statusToastMessage = "Нужна повторная авторизация Яндекс ID для потокового воспроизведения")
-                    }
+                    handleStreamingPlaybackFailure(song, "нет токена Яндекс ID")
                     return@launch
                 }
 
@@ -873,9 +1049,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 val directUrl = urlResult.getOrNull()
                 if (directUrl.isNullOrBlank()) {
                     val reason = urlResult.exceptionOrNull()?.message ?: "поток недоступен"
-                    _uiState.update {
-                        it.copy(statusToastMessage = "Ошибка потока Яндекс: $reason")
-                    }
+                    handleStreamingPlaybackFailure(song, reason)
                     return@launch
                 }
 
@@ -901,9 +1075,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 val directUrl = resolvedResult.getOrNull()
                 if (directUrl.isNullOrBlank()) {
                     val reason = resolvedResult.exceptionOrNull()?.message ?: "аудиопоток недоступен"
-                    _uiState.update {
-                        it.copy(statusToastMessage = "Ошибка потока: $reason")
-                    }
+                    handleStreamingPlaybackFailure(song, reason)
                     return@launch
                 }
                 startPlaybackWithUri(song, Uri.parse(directUrl))
@@ -1012,20 +1184,28 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val state = _uiState.value
         val list = state.filteredSongs
         if (list.isEmpty()) return
+        lastSkipDirection = 1
 
-        val nextIndex = if (state.isShuffle) {
-            (list.indices).random()
+        val nextSongCandidate = if (state.isShuffle) {
+            if (!isNetworkAvailable()) {
+                val offlinePool = list.filter { !isOnlineOnlyTrack(it) }
+                if (offlinePool.isNotEmpty()) offlinePool.random() else list.random()
+            } else {
+                list.random()
+            }
         } else {
             val currentIdx = list.indexOfFirst { it.id == state.currentSong?.id }
-            if (currentIdx != -1 && currentIdx + 1 < list.size) currentIdx + 1 else 0
+            val nextIndex = if (currentIdx != -1 && currentIdx + 1 < list.size) currentIdx + 1 else 0
+            list[nextIndex]
         }
-        playSong(list[nextIndex])
+        playSong(nextSongCandidate, isAutoNavigation = true)
     }
 
     fun prevSong() {
         val state = _uiState.value
         val list = state.filteredSongs
         if (list.isEmpty()) return
+        lastSkipDirection = -1
 
         if (exoPlayer.currentPosition > 3000) {
             seekTo(0)
@@ -1034,7 +1214,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
         val currentIdx = list.indexOfFirst { it.id == state.currentSong?.id }
         val prevIndex = if (currentIdx > 0) currentIdx - 1 else list.size - 1
-        playSong(list[prevIndex])
+        playSong(list[prevIndex], isAutoNavigation = true)
     }
 
     fun toggleShuffle() {
@@ -2539,18 +2719,29 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 }
 
                 if (!downloadOffline) {
+                    val yandexAccId = "yandex-$resolvedUid"
+                    // Сохраняем уже скачанные ранее одиночные MP3-треки, чтобы при повторной синхронизации они оставались офлайн
+                    val existingLocalById = streamingAccountRepo.loadSavedAccounts()
+                        .firstOrNull { it.id == yandexAccId }
+                        ?.tracks
+                        ?.filter { !isOnlineStreamSong(it) }
+                        ?.associateBy { it.id }
+                        ?: emptyMap()
+
                     val streamSongs = allTracks.map { yt ->
+                        val stableId = -Math.abs(("ym_" + resolvedUid + "_" + yt.id).hashCode().toLong()) - 40_000L
+                        val alreadyLocal = existingLocalById[stableId]
                         Song(
-                            id = -Math.abs(("ym_" + resolvedUid + "_" + yt.id).hashCode().toLong()) - 40_000L,
+                            id = stableId,
                             title = yt.title,
                             artist = yt.artist,
                             album = "Мне нравится • ${yt.album}",
                             durationMs = yt.durationMs,
-                            contentUri = Uri.parse("yandex://track/${yt.id}"),
+                            contentUri = alreadyLocal?.contentUri ?: Uri.parse("yandex://track/${yt.id}"),
                             coverUrl = yt.hdCoverUrl,
                             genre = "Яндекс Музыка",
                             year = yt.year ?: 2024,
-                            bitrate = "320 kbps Stream",
+                            bitrate = if (alreadyLocal != null) "320 kbps MP3" else "320 kbps Stream",
                             folder = "YandexMusic",
                             isBuiltIn = false,
                             streamingProvider = "yandex"
@@ -2558,7 +2749,6 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     }
 
                     // Сохраняем аккаунт Яндекс в общий список мультиаккаунтов для быстрого переключения на ГУ
-                    val yandexAccId = "yandex-$resolvedUid"
                     val yandexAccount = StreamingAccount(
                         id = yandexAccId,
                         providerId = "yandex",

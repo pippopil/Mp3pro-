@@ -17,8 +17,8 @@ android {
         val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
         val ciVersionName = System.getenv("VERSION_NAME")
 
-        versionCode = ciRunNumber ?: 110
-        versionName = ciVersionName ?: "1.1.0"
+        versionCode = ciRunNumber ?: 111
+        versionName = ciVersionName ?: "1.1.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         multiDexEnabled = true
@@ -70,6 +70,153 @@ android {
                 enableV2Signing = true
                 enableV3Signing = false
                 enableV4Signing = false
+            }
+        }
+    }
+
+    /**
+     * Выборочное скачивание одного выбранного трека из Яндекс Музыки «Мне нравится» в локальный MP3 320 kbps.
+     * Сразу переводит этот трек в офлайн-режим в списке, активном аккаунте и кэше,
+     * чтобы он воспроизводился без интернета и не пропускался на трассе.
+     */
+    fun downloadSingleYandexTrack(song: Song) {
+        if (song.id in _uiState.value.downloadingSongIds) return
+        val scheme = song.contentUri.scheme?.lowercase()
+        if (scheme != "yandex") {
+            _uiState.update {
+                it.copy(statusToastMessage = "Трек «${song.title}» уже сохранён офлайн")
+            }
+            return
+        }
+
+        val yandexTrackId = song.contentUri.lastPathSegment
+            ?.takeIf { it.isNotBlank() }
+            ?: song.contentUri.toString().substringAfter("yandex://track/", "").trim()
+
+        if (yandexTrackId.isBlank()) {
+            _uiState.update { it.copy(statusToastMessage = "Не удалось определить ID трека Яндекс Музыки") }
+            return
+        }
+
+        if (!isNetworkAvailable()) {
+            _uiState.update { it.copy(statusToastMessage = "Нет подключения к сети для скачивания трека") }
+            return
+        }
+
+        _uiState.update { state ->
+            state.copy(
+                downloadingSongIds = state.downloadingSongIds + song.id,
+                downloadProgressBySongId = state.downloadProgressBySongId + (song.id to 5),
+                statusToastMessage = "Скачивание MP3: ${song.artist} — ${song.title}..."
+            )
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val token = resolveActiveYandexToken()
+                if (token.isBlank()) {
+                    _uiState.update { state ->
+                        state.copy(
+                            downloadingSongIds = state.downloadingSongIds - song.id,
+                            downloadProgressBySongId = state.downloadProgressBySongId - song.id,
+                            statusToastMessage = "Нужна авторизация Яндекс ID для скачивания"
+                        )
+                    }
+                    return@launch
+                }
+
+                val urlResult = yandexRepository.getDownloadUrl(token, yandexTrackId)
+                val directUrl = urlResult.getOrNull()
+                if (directUrl.isNullOrBlank()) {
+                    val reason = urlResult.exceptionOrNull()?.message ?: "ссылка недоступна"
+                    _uiState.update { state ->
+                        state.copy(
+                            downloadingSongIds = state.downloadingSongIds - song.id,
+                            downloadProgressBySongId = state.downloadProgressBySongId - song.id,
+                            statusToastMessage = "Ошибка скачивания «${song.title}»: $reason"
+                        )
+                    }
+                    return@launch
+                }
+
+                val yt = com.tohsoft.music.data.yandex.YandexTrack(
+                    id = yandexTrackId,
+                    title = song.title,
+                    artist = song.artist,
+                    album = song.album.removePrefix("Мне нравится • ").ifBlank { "Мне нравится" },
+                    durationMs = song.durationMs,
+                    coverUri = null,
+                    year = song.year
+                )
+
+                val appCtx = getApplication<Application>()
+                val saveResult = yandexRepository.downloadTrackToLocalStorage(appCtx, yt, directUrl) { pct ->
+                    _uiState.update { state ->
+                        state.copy(downloadProgressBySongId = state.downloadProgressBySongId + (song.id to pct.coerceIn(5, 99)))
+                    }
+                }
+
+                val savedUri = saveResult.getOrNull()
+                if (savedUri == null) {
+                    val reason = saveResult.exceptionOrNull()?.message ?: "ошибка записи файла"
+                    _uiState.update { state ->
+                        state.copy(
+                            downloadingSongIds = state.downloadingSongIds - song.id,
+                            downloadProgressBySongId = state.downloadProgressBySongId - song.id,
+                            statusToastMessage = "Не удалось сохранить «${song.title}»: $reason"
+                        )
+                    }
+                    return@launch
+                }
+
+                val downloadedSong = song.copy(
+                    contentUri = savedUri,
+                    bitrate = "320 kbps MP3",
+                    folder = "YandexMusic"
+                )
+
+                // Обновляем трек внутри сохранённого аккаунта Яндекс, чтобы после перезапуска ГУ он оставался офлайн
+                val savedAccounts = streamingAccountRepo.loadSavedAccounts()
+                val updatedAccounts = savedAccounts.map { acc ->
+                    if (acc.providerId == "yandex" && acc.tracks.any { it.id == song.id }) {
+                        val updatedAcc = acc.copy(
+                            tracks = acc.tracks.map { t -> if (t.id == song.id) downloadedSong else t }
+                        )
+                        streamingAccountRepo.saveOrUpdateAccount(updatedAcc)
+                        updatedAcc
+                    } else {
+                        acc
+                    }
+                }
+
+                // Обновляем также резервный список Яндекс-треков
+                val legacyList = loadYandexStreamCache()
+                if (legacyList.any { it.id == song.id }) {
+                    saveYandexStreamCache(legacyList.map { t -> if (t.id == song.id) downloadedSong else t })
+                }
+
+                _uiState.update { state ->
+                    val updatedSongs = state.songs.map { if (it.id == song.id) downloadedSong else it }
+                    val updatedFiltered = state.filteredSongs.map { if (it.id == song.id) downloadedSong else it }
+                    val updatedCurrent = if (state.currentSong?.id == song.id) downloadedSong else state.currentSong
+                    state.copy(
+                        songs = updatedSongs,
+                        filteredSongs = updatedFiltered,
+                        currentSong = updatedCurrent,
+                        streamingAccounts = updatedAccounts,
+                        downloadingSongIds = state.downloadingSongIds - song.id,
+                        downloadProgressBySongId = state.downloadProgressBySongId - song.id,
+                        statusToastMessage = "✅ Скачан офлайн: ${song.artist} — ${song.title}"
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { state ->
+                    state.copy(
+                        downloadingSongIds = state.downloadingSongIds - song.id,
+                        downloadProgressBySongId = state.downloadProgressBySongId - song.id,
+                        statusToastMessage = "Ошибка скачивания «${song.title}»: ${e.message ?: "сбой сети"}"
+                    )
+                }
             }
         }
     }
