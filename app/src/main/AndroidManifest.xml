@@ -44,6 +44,9 @@
     <!-- Разрешение для плавающего визуального островка фронтальной камеры при свернутом приложении -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
+    <!-- Разрешение на установку обновлений APK из приложения (In-App Update) -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <application
         android:name=".MP3PlayerApp"
         android:allowBackup="true"
@@ -55,6 +58,17 @@
         android:requestLegacyExternalStorage="true"
         android:usesCleartextTraffic="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
+
+        <!-- FileProvider для установки скачанных APK обновлений и передачи краш-логов -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
         <!-- Интеграция с Android Auto и головными устройствами автомобиля -->
         <meta-data

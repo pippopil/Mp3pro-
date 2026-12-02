@@ -151,7 +151,14 @@ fun MainPlayerScreen(
     onSelectActiveAccount: (String?) -> Unit = {},
     onRemoveAccount: (String) -> Unit = {},
     onExportSettingsBackup: () -> Unit = {},
-    onImportSettingsBackup: () -> Unit = {}
+    onImportSettingsBackup: () -> Unit = {},
+    onSetNavAudioFocusMode: (String) -> Unit = {},
+    onSetStreamCacheLimit: (Int) -> Unit = {},
+    onClearStreamCache: () -> Unit = {},
+    onCheckForUpdate: () -> Unit = {},
+    onDownloadAndInstallUpdate: () -> Unit = {},
+    onDismissUpdateDialog: () -> Unit = {},
+    onSaveDiagnosticLog: () -> Unit = {}
 ) {
     val bgBrush = Brush.verticalGradient(
         listOf(ColorDarkBgTop, ColorDarkBgMid, ColorDarkBgBottom)
@@ -171,9 +178,10 @@ fun MainPlayerScreen(
             topBar = {
                 TopTabsBar(
                     activeTab = uiState.activeTab,
-                    accountsCount = uiState.streamingAccounts.size,
-                    hasActiveAccount = uiState.activeAccountId != null,
+                    accounts = uiState.streamingAccounts,
+                    activeAccountId = uiState.activeAccountId,
                     onTabSelected = onTabSelected,
+                    onSelectActiveAccount = onSelectActiveAccount,
                     onOpenAccountsModal = onOpenAccountsModal,
                     onOpenYandexModal = onOpenYandexModal,
                     onOpenEqualizer = onOpenEqualizer
@@ -273,7 +281,12 @@ fun MainPlayerScreen(
                             onShareApp = onShareApp,
                             onRequestOverlayPermission = onRequestOverlayPermission,
                             onExportSettingsBackup = onExportSettingsBackup,
-                            onImportSettingsBackup = onImportSettingsBackup
+                            onImportSettingsBackup = onImportSettingsBackup,
+                            onSetNavAudioFocusMode = onSetNavAudioFocusMode,
+                            onSetStreamCacheLimit = onSetStreamCacheLimit,
+                            onClearStreamCache = onClearStreamCache,
+                            onCheckForUpdate = onCheckForUpdate,
+                            onSaveDiagnosticLog = onSaveDiagnosticLog
                         )
                     }
                 }
@@ -551,22 +564,37 @@ fun MainPlayerScreen(
                 onDismiss = onCloseAccountsModal
             )
         }
+
+        // In-App GitHub Release Update Modal
+        uiState.availableUpdate?.let { updateInfo ->
+            AppUpdateDialog(
+                updateInfo = updateInfo,
+                isDownloading = uiState.isDownloadingUpdate,
+                progress = uiState.updateDownloadProgress,
+                statusText = uiState.updateStatusText,
+                onDownloadAndInstall = onDownloadAndInstallUpdate,
+                onDismiss = onDismissUpdateDialog
+            )
+        }
     }
 }
 
 // ------------------------------------------------------------------------------------------------
-// TOP TABS BAR WITH STREAMING ACCOUNTS, YANDEX & EQ QUICK ACCESS
+// TOP TABS BAR WITH CAR HU QUICK ACCOUNT SWITCHER, YANDEX & EQ QUICK ACCESS
 // ------------------------------------------------------------------------------------------------
 @Composable
 fun TopTabsBar(
     activeTab: Int,
-    accountsCount: Int = 0,
-    hasActiveAccount: Boolean = false,
+    accounts: List<StreamingAccount> = emptyList(),
+    activeAccountId: String? = null,
     onTabSelected: (Int) -> Unit,
+    onSelectActiveAccount: (String?) -> Unit = {},
     onOpenAccountsModal: () -> Unit = {},
     onOpenYandexModal: () -> Unit,
     onOpenEqualizer: () -> Unit
 ) {
+    val accountsCount = accounts.size
+    val hasActiveAccount = activeAccountId != null
     Surface(
         color = Color(0xFF090D1E),
         modifier = Modifier.fillMaxWidth().statusBarsPadding()
@@ -597,7 +625,7 @@ fun TopTabsBar(
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    // Ярлык бесплатных стриминг-аккаунтов (Audius / Spotify / VK / SC)
+                    // Ярлык бесплатных стриминг-аккаунтов (Audius / Spotify / VK / SC / Яндекс)
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = if (hasActiveAccount) Color(0x3300C996) else Color(0x2238BDF8),
@@ -642,6 +670,74 @@ fun TopTabsBar(
                     }
                 }
             }
+
+            // Быстрый переключатель аккаунтов для автомобильного ГУ (очищает список треков перед загрузкой нового аккаунта)
+            if (com.tohsoft.music.BuildConfig.IS_CAR_EDITION || accounts.isNotEmpty()) {
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    item {
+                        val isLocalActive = activeAccountId == null
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isLocalActive) ColorTurquoise else Color(0xFF141E36),
+                            border = BorderStroke(1.dp, if (isLocalActive) ColorTurquoise else Color(0x33FFFFFF)),
+                            modifier = Modifier.clickable {
+                                if (!isLocalActive) onSelectActiveAccount(null)
+                            }
+                        ) {
+                            Text(
+                                text = "💾 Локальные / USB",
+                                color = if (isLocalActive) Color(0xFF070B18) else Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = if (com.tohsoft.music.BuildConfig.IS_CAR_EDITION) 12.sp else 11.sp,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                    items(accounts) { acc ->
+                        val isSelected = acc.id == activeAccountId
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isSelected) Color(0xFFFFCC00) else Color(0xFF141E36),
+                            border = BorderStroke(1.dp, if (isSelected) Color(0xFFFFCC00) else Color(0x3338BDF8)),
+                            modifier = Modifier.clickable {
+                                if (!isSelected) onSelectActiveAccount(acc.id)
+                            }
+                        ) {
+                            Text(
+                                text = "👤 ${acc.displayName} (${acc.tracks.size})",
+                                color = if (isSelected) Color(0xFF070B18) else Color(0xFFE2E8F0),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = if (com.tohsoft.music.BuildConfig.IS_CAR_EDITION) 12.sp else 11.sp,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0x2238BDF8),
+                            border = BorderStroke(1.dp, Color(0x5538BDF8)),
+                            modifier = Modifier.clickable { onOpenAccountsModal() }
+                        ) {
+                            Text(
+                                text = "➕ Аккаунт",
+                                color = Color(0xFF7DD3FC),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = if (com.tohsoft.music.BuildConfig.IS_CAR_EDITION) 12.sp else 11.sp,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
             // Полноширинная строка 4 вкладок без наездов на иконки и перекрытий
             Row(
                 modifier = Modifier
@@ -1689,7 +1785,12 @@ fun SettingsTabContent(
     onTrebleChange: (Int) -> Unit = {},
     onRequestOverlayPermission: () -> Unit = {},
     onExportSettingsBackup: () -> Unit = {},
-    onImportSettingsBackup: () -> Unit = {}
+    onImportSettingsBackup: () -> Unit = {},
+    onSetNavAudioFocusMode: (String) -> Unit = {},
+    onSetStreamCacheLimit: (Int) -> Unit = {},
+    onClearStreamCache: () -> Unit = {},
+    onCheckForUpdate: () -> Unit = {},
+    onSaveDiagnosticLog: () -> Unit = {}
 ) {
     Column(
         modifier = Modifier
@@ -1950,6 +2051,198 @@ fun SettingsTabContent(
             }
         }
 
+        // CAR NAVIGATOR AUDIO FOCUS CARD (DUCKING vs PAUSE)
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 6.dp),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF101C33)),
+            border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.45f))
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("🧭", fontSize = 18.sp)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Audio Focus для навигатора", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text(
+                            text = "Поведение музыки при голосовых подсказках навигатора",
+                            color = ColorTextMuted,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val isDuck = uiState.navAudioFocusMode != "pause"
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isDuck) ColorTurquoise else Color(0xFF1A2342),
+                        border = BorderStroke(1.dp, if (isDuck) ColorTurquoise else Color(0x22FFFFFF)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onSetNavAudioFocusMode("duck") }
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text("🔉 Приглушать", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (isDuck) Color(0xFF070B18) else Color.White)
+                            Text("Ducking 22%", fontSize = 10.sp, color = if (isDuck) Color(0xFF0B2520) else ColorTextMuted)
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (!isDuck) Color(0xFFFFCC00) else Color(0xFF1A2342),
+                        border = BorderStroke(1.dp, if (!isDuck) Color(0xFFFFCC00) else Color(0x22FFFFFF)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onSetNavAudioFocusMode("pause") }
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text("⏸ Пауза", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (!isDuck) Color(0xFF070B18) else Color.White)
+                            Text("Автопродолжение", fontSize = 10.sp, color = if (!isDuck) Color(0xFF2B2200) else ColorTextMuted)
+                        }
+                    }
+                }
+            }
+        }
+
+        // SMART DISK CACHE FOR STREAMING (1–2 GB)
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 6.dp),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF111B2E)),
+            border = BorderStroke(1.dp, Color(0x4400C996))
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Text("💾", fontSize = 18.sp)
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text("Умный дисковый кэш стриминга", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text(
+                                text = "Занято: ${uiState.streamCacheUsedMb} МБ из ${String.format("%.1f", uiState.streamCacheLimitMb / 1024f)} ГБ • предзагрузка треков на трассе",
+                                color = ColorTurquoise,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(1024 to "1 ГБ", 1536 to "1.5 ГБ", 2048 to "2 ГБ").forEach { (mb, label) ->
+                        val selected = uiState.streamCacheLimitMb == mb
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) ColorTurquoise else Color(0xFF1A2342),
+                            border = BorderStroke(1.dp, if (selected) ColorTurquoise else Color(0x22FFFFFF)),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { onSetStreamCacheLimit(mb) }
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (selected) Color(0xFF070B18) else Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(vertical = 8.dp)
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0x22EF4444),
+                        border = BorderStroke(1.dp, Color(0x55EF4444)),
+                        modifier = Modifier.clickable { onClearStreamCache() }
+                    ) {
+                        Text(
+                            text = "Очистить",
+                            color = Color(0xFFFCA5A5),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // IN-APP UPDATE (GITHUB RELEASES) & CRASH LOGS IN DOWNLOAD/
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 6.dp),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF131B31)),
+            border = BorderStroke(1.dp, Color(0x448B5CF6))
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("⬇️", fontSize = 18.sp)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Обновление приложения (GitHub)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        val editionLabel = if (com.tohsoft.music.BuildConfig.IS_CAR_EDITION) "Car HU Edition" else "Standard Edition"
+                        Text(
+                            text = uiState.updateStatusText.ifBlank { "Текущая: v${com.tohsoft.music.BuildConfig.VERSION_NAME} ($editionLabel)" },
+                            color = Color(0xFFC4B5FD),
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+                Button(
+                    onClick = onCheckForUpdate,
+                    enabled = !uiState.isCheckingUpdate && !uiState.isDownloadingUpdate,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED)),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text(
+                        text = if (uiState.isCheckingUpdate) "Проверка GitHub..." else "🔄 Проверить обновления",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
+                }
+                Divider(color = Color(0x22FFFFFF))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("🛠 Краш-логи в Download/", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Text(
+                            text = uiState.crashLogSummary.ifBlank { "Автозапись отчётов об ошибках в папку Download/ активна" },
+                            color = ColorTextMuted,
+                            fontSize = 11.sp
+                        )
+                    }
+                    TextButton(onClick = onSaveDiagnosticLog) {
+                        Text("Сохранить отчёт", color = ColorTurquoise, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                    }
+                }
+            }
+        }
+
         Spacer(Modifier.height(10.dp))
         Text(
             text = "ОСНОВНЫЕ НАСТРОЙКИ",
@@ -2071,6 +2364,7 @@ fun YandexSyncModal(
     var tokenInput by remember { mutableStateOf("") }
     var downloadOffline by remember { mutableStateOf(false) }
     var showYandexWebView by remember { mutableStateOf(false) }
+    var forceFreshLogin by remember { mutableStateOf(false) }
 
     if (showYandexWebView) {
         com.tohsoft.music.ui.components.YandexOAuthWebViewDialog(
@@ -2079,7 +2373,8 @@ fun YandexSyncModal(
                 tokenInput = capturedToken
                 onSync(capturedToken, downloadOffline)
             },
-            onDismiss = { showYandexWebView = false }
+            onDismiss = { showYandexWebView = false },
+            clearCookiesOnOpen = forceFreshLogin
         )
     }
 
@@ -2097,7 +2392,7 @@ fun YandexSyncModal(
             Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = if (!downloadOffline) {
-                        "Загружает всю вашу медиатеку «Мне нравится» за пару секунд и воспроизводит треки 320 kbps напрямую через сеть без расхода памяти телефона."
+                        "Загружает вашу медиатеку «Мне нравится» (и плейлисты) за пару секунд и воспроизводит треки 320 kbps с умным кэшем на трассе."
                     } else {
                         "Скачивает все треки из «Мне нравится» в MP3 320 kbps в папку /Music/YandexMusic для прослушивания без интернета."
                     },
@@ -2150,7 +2445,10 @@ fun YandexSyncModal(
 
                 Spacer(Modifier.height(12.dp))
                 Button(
-                    onClick = { showYandexWebView = true },
+                    onClick = {
+                        forceFreshLogin = false
+                        showYandexWebView = true
+                    },
                     enabled = !isSyncing,
                     modifier = Modifier.fillMaxWidth(),
                     colors = ButtonDefaults.buttonColors(containerColor = ColorYandexGold),
@@ -2163,13 +2461,31 @@ fun YandexSyncModal(
                         fontWeight = FontWeight.Bold
                     )
                 }
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = {
+                        forceFreshLogin = true
+                        showYandexWebView = true
+                    },
+                    enabled = !isSyncing,
+                    modifier = Modifier.fillMaxWidth(),
+                    border = BorderStroke(1.dp, ColorYandexGold.copy(alpha = 0.5f)),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text(
+                        "🔄 Войти под другим аккаунтом (сброс cookies)",
+                        color = ColorYandexGold,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
                 Spacer(Modifier.height(10.dp))
 
                 OutlinedTextField(
                     value = tokenInput,
                     onValueChange = { tokenInput = it },
-                    label = { Text("Или вставьте OAuth-токен вручную", color = ColorTextMuted, fontSize = 12.sp) },
-                    placeholder = { Text("y0_AgAAAA...", color = Color(0x66FFFFFF), fontSize = 12.sp) },
+                    label = { Text("Или вставьте OAuth-токен вручную (y0__...)", color = ColorTextMuted, fontSize = 12.sp) },
+                    placeholder = { Text("y0__wgBE...", color = Color(0x66FFFFFF), fontSize = 12.sp) },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
@@ -4369,6 +4685,7 @@ fun StreamingAccountsModal(
                 var showProviderAuthWebView by remember { mutableStateOf(false) }
 
                 if (showProviderAuthWebView) {
+                    val alreadyHasProvider = accounts.any { it.providerId == selectedProvider.id }
                     com.tohsoft.music.ui.components.StreamingOAuthWebViewDialog(
                         provider = selectedProvider,
                         onCredentialCaptured = { capturedCred ->
@@ -4376,7 +4693,8 @@ fun StreamingAccountsModal(
                             credentialInput = capturedCred
                             onConnectAccount(selectedProvider.id, capturedCred, customLabelInput)
                         },
-                        onDismiss = { showProviderAuthWebView = false }
+                        onDismiss = { showProviderAuthWebView = false },
+                        clearCookiesOnOpen = alreadyHasProvider
                     )
                 }
 
@@ -4540,6 +4858,99 @@ fun StreamingAccountsModal(
             if (!isConnecting) {
                 TextButton(onClick = onDismiss) {
                     Text("Готово", color = ColorTurquoise, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    )
+}
+
+// ------------------------------------------------------------------------------------------------
+// IN-APP GITHUB RELEASE UPDATE DIALOG (ONE-TAP DOWNLOAD & INSTALL FOR STANDARD AND CAR HU)
+// ------------------------------------------------------------------------------------------------
+@Composable
+fun AppUpdateDialog(
+    updateInfo: com.tohsoft.music.data.update.AppUpdateInfo,
+    isDownloading: Boolean,
+    progress: Int,
+    statusText: String,
+    onDownloadAndInstall: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = { if (!isDownloading) onDismiss() },
+        containerColor = Color(0xFF14192B),
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("⬇️", fontSize = 20.sp)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Обновление v${updateInfo.versionName}",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 17.sp
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 360.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val sizeMb = if (updateInfo.apkSizeBytes > 0L) {
+                    String.format("%.1f МБ", updateInfo.apkSizeBytes / (1024f * 1024f))
+                } else ""
+                Text(
+                    text = "${updateInfo.releaseTitle} • ${updateInfo.apkFileName} $sizeMb",
+                    color = ColorTurquoise,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp
+                )
+                if (updateInfo.changelog.isNotBlank()) {
+                    Text(
+                        text = updateInfo.changelog,
+                        color = Color(0xFFCBD5E1),
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp
+                    )
+                }
+                if (isDownloading) {
+                    LinearProgressIndicator(
+                        progress = { (progress / 100f).coerceIn(0.02f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = ColorTurquoise,
+                        trackColor = Color(0x3300C996)
+                    )
+                }
+                if (statusText.isNotBlank()) {
+                    Text(
+                        text = statusText,
+                        color = if (statusText.contains("Ошибка", true)) Color(0xFFF87171) else Color(0xFFC4B5FD),
+                        fontSize = 11.sp
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDownloadAndInstall,
+                enabled = !isDownloading,
+                colors = ButtonDefaults.buttonColors(containerColor = ColorTurquoise)
+            ) {
+                Text(
+                    text = if (isDownloading) "Загрузка $progress%..." else "⬇️ Скачать и установить",
+                    color = Color(0xFF070B18),
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp
+                )
+            }
+        },
+        dismissButton = {
+            if (!isDownloading) {
+                TextButton(onClick = onDismiss) {
+                    Text("Позже", color = ColorTextMuted)
                 }
             }
         }

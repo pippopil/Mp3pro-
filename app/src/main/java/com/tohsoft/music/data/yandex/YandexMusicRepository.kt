@@ -44,9 +44,16 @@ data class YandexDownloadInfo(
     val s: String
 )
 
+data class YandexAccountInfo(
+    val uid: String,
+    val login: String,
+    val displayName: String,
+    val effectiveToken: String
+)
+
 /**
  * Репозиторий интеграции с Яндекс Музыкой (Mobile API)
- * Позволяет авторизоваться по OAuth-токену, получить сохраненные лайкнутые треки
+ * Позволяет авторизоваться по OAuth-токену, получить сохраненные лайкнутые треки (и плейлисты)
  * и скачать их в максимальном качестве 320 kbps в Scoped Storage устройства.
  */
 class YandexMusicRepository(
@@ -67,14 +74,15 @@ class YandexMusicRepository(
     }
 
     fun sanitizeToken(rawToken: String): String {
-        val extracted = if (rawToken.contains("access_token=")) {
-            rawToken.substringAfter("access_token=").substringBefore("&").substringBefore("#")
+        val trimmed = rawToken.trim()
+        val extracted = if (trimmed.contains("access_token=")) {
+            trimmed.substringAfter("access_token=").substringBefore("&").substringBefore("#")
         } else {
-            rawToken
+            trimmed
         }
         return extracted
-            .removePrefix("OAuth ")
-            .removePrefix("Bearer ")
+            .replace(Regex("^(?i)(OAuth|Bearer)\s+"), "")
+            .replace(Regex("[\s\u200B\uFEFF"'<>]"), "")
             .trim()
     }
 
@@ -89,15 +97,7 @@ class YandexMusicRepository(
             .header("Accept-Language", "ru")
     }
 
-    /**
-     * Получить числовой UID авторизованного пользователя Яндекс Музыки:
-     * 1) через /account/status (Mobile API),
-     * 2) резервный вариант — через https://login.yandex.ru/info?format=json.
-     */
-    suspend fun fetchAccountUidResult(token: String): Result<String> = withContext(Dispatchers.IO) {
-        val clean = sanitizeToken(token)
-        if (clean.isBlank()) return@withContext Result.failure(Exception("Пустой OAuth-токен"))
-
+    private fun queryAccountInfoOnce(clean: String): Result<YandexAccountInfo> {
         var lastError = "Неизвестная ошибка"
 
         // 1. Основной способ: api.music.yandex.net/account/status
@@ -111,8 +111,18 @@ class YandexMusicRepository(
                         ?.optJSONObject("account")
                     val uidNum = accountObj?.optLong("uid", 0L) ?: 0L
                     val uidStr = if (uidNum > 0L) uidNum.toString() else accountObj?.optString("uid", "").orEmpty()
+                    val login = accountObj?.optString("login", "").orEmpty().trim()
+                    val fullName = accountObj?.optString("fullName", "").orEmpty().trim()
+                        .ifBlank { accountObj?.optString("displayName", "").orEmpty().trim() }
                     if (uidStr.isNotBlank() && uidStr != "null" && uidStr != "0") {
-                        return@withContext Result.success(uidStr)
+                        return Result.success(
+                            YandexAccountInfo(
+                                uid = uidStr,
+                                login = login,
+                                displayName = fullName.ifBlank { login.ifBlank { "ID #$uidStr" } },
+                                effectiveToken = clean
+                            )
+                        )
                     }
                     lastError = "Ответ /account/status не содержит uid"
                 } else {
@@ -123,7 +133,7 @@ class YandexMusicRepository(
             lastError = e.message ?: "Сетевая ошибка /account/status"
         }
 
-        // 2. Резервный способ: login.yandex.ru/info?format=json (всегда отдаёт числовой id для валидного OAuth-токена)
+        // 2. Резервный способ: login.yandex.ru/info?format=json
         try {
             val loginReq = Request.Builder()
                 .url(LOGIN_INFO_URL)
@@ -133,9 +143,20 @@ class YandexMusicRepository(
             client.newCall(loginReq).execute().use { response ->
                 val body = response.body?.string().orEmpty()
                 if (response.isSuccessful && body.isNotBlank()) {
-                    val uidStr = JSONObject(body).optString("id", "").trim()
+                    val obj = JSONObject(body)
+                    val uidStr = obj.optString("id", "").trim()
+                    val login = obj.optString("login", "").trim()
+                    val displayName = obj.optString("display_name", "").trim()
+                        .ifBlank { obj.optString("real_name", "").trim() }
                     if (uidStr.isNotBlank() && uidStr != "null" && uidStr != "0") {
-                        return@withContext Result.success(uidStr)
+                        return Result.success(
+                            YandexAccountInfo(
+                                uid = uidStr,
+                                login = login,
+                                displayName = displayName.ifBlank { login.ifBlank { "ID #$uidStr" } },
+                                effectiveToken = clean
+                            )
+                        )
                     }
                 } else {
                     lastError = "$lastError; Passport HTTP ${response.code}"
@@ -145,7 +166,41 @@ class YandexMusicRepository(
             lastError = "$lastError; ${e.message ?: "сеть"}"
         }
 
-        Result.failure(Exception(lastError))
+        return Result.failure(Exception(lastError))
+    }
+
+    /**
+     * Получить профиль (UID, login, displayName) и эффективный токен.
+     * Если пользователь вручную ввёл современный токен с одним подчёркиванием (y0_wg... вместо y0__wg...)
+     * и сервер вернул 401 — автоматически пробуем исправленный вариант с y0__.
+     */
+    suspend fun fetchAccountInfoResult(token: String): Result<YandexAccountInfo> = withContext(Dispatchers.IO) {
+        val clean = sanitizeToken(token)
+        if (clean.isBlank()) return@withContext Result.failure(Exception("Пустой OAuth-токен"))
+
+        val firstAttempt = queryAccountInfoOnce(clean)
+        if (firstAttempt.isSuccess) return@withContext firstAttempt
+
+        val errMsg = firstAttempt.exceptionOrNull()?.message.orEmpty()
+        if (errMsg.contains("401") && clean.startsWith("y0_") && !clean.startsWith("y0__") && !clean.startsWith("y0_Ag")) {
+            val doubleUnderscoreCandidate = "y0__" + clean.removePrefix("y0_")
+            val retry = queryAccountInfoOnce(doubleUnderscoreCandidate)
+            if (retry.isSuccess) return@withContext retry
+        }
+
+        val friendlyErr = if (errMsg.contains("401")) {
+            "Токен отклонён ($errMsg). Проверьте символы (обычно начинается с y0__ — два подчёркивания) или войдите через Яндекс ID."
+        } else {
+            errMsg
+        }
+        Result.failure(Exception(friendlyErr))
+    }
+
+    /**
+     * Получить числовой UID авторизованного пользователя Яндекс Музыки
+     */
+    suspend fun fetchAccountUidResult(token: String): Result<String> {
+        return fetchAccountInfoResult(token).map { it.uid }
     }
 
     /**
@@ -188,6 +243,54 @@ class YandexMusicRepository(
                 }
                 Result.success(trackIds)
             }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Резервная загрузка треков из пользовательских плейлистов, если раздел «Мне нравится» пуст.
+     */
+    suspend fun getPlaylistFallbackTrackIds(token: String, userId: String): Result<List<String>> = withContext(Dispatchers.IO) {
+        try {
+            val clean = sanitizeToken(token)
+            val listReq = authedRequestBuilder("$BASE_API_URL/users/$userId/playlists/list", clean).build()
+            val kinds = client.newCall(listReq).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext Result.success(emptyList())
+                val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("result")
+                    ?: return@withContext Result.success(emptyList())
+                val found = mutableListOf<Int>()
+                for (i in 0 until arr.length()) {
+                    val pl = arr.optJSONObject(i) ?: continue
+                    val count = pl.optInt("trackCount", 0)
+                    val kind = pl.optInt("kind", -1)
+                    if (kind > 0 && count > 0) found.add(kind)
+                }
+                found
+            }
+            if (kinds.isEmpty()) return@withContext Result.success(emptyList())
+
+            val collected = linkedSetOf<String>()
+            for (kind in kinds.take(5)) {
+                if (collected.size >= 300) break
+                val plReq = authedRequestBuilder("$BASE_API_URL/users/$userId/playlists/$kind", clean).build()
+                client.newCall(plReq).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val tracksArr = JSONObject(resp.body?.string().orEmpty())
+                        .optJSONObject("result")
+                        ?.optJSONArray("tracks")
+                        ?: return@use
+                    for (i in 0 until tracksArr.length()) {
+                        val item = tracksArr.optJSONObject(i) ?: continue
+                        val id = item.optString("id", "").ifBlank {
+                            item.optJSONObject("track")?.optString("id", "").orEmpty()
+                        }.trim()
+                        if (id.isNotBlank()) collected.add(id)
+                        if (collected.size >= 300) break
+                    }
+                }
+            }
+            Result.success(collected.toList())
         } catch (e: Exception) {
             Result.failure(e)
         }

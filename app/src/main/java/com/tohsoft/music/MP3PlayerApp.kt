@@ -4,6 +4,7 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
+import com.tohsoft.music.util.CrashLogger
 
 class MP3PlayerApp : Application() {
 
@@ -13,6 +14,7 @@ class MP3PlayerApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        CrashLogger.install(this)
         createNotificationChannel()
     }
 

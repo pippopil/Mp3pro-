@@ -132,6 +132,11 @@ class StreamingAccountRepository(private val context: Context) {
         prefs.edit().putString("accounts_json", arr.toString()).apply()
     }
 
+    fun saveOrUpdateAccount(account: StreamingAccount) {
+        val updated = listOf(account) + loadSavedAccounts().filterNot { it.id == account.id }
+        saveAccounts(updated)
+    }
+
     fun removeAccount(accountId: String) {
         val remaining = loadSavedAccounts().filterNot { it.id == accountId }
         saveAccounts(remaining)
@@ -146,28 +151,31 @@ class StreamingAccountRepository(private val context: Context) {
         customLabel: String
     ): Result<StreamingAccount> = withContext(Dispatchers.IO) {
         try {
-            val cleanCred = rawCredential.trim()
+            var effectiveCred = rawCredential.trim()
             val (accountLabel, tracks) = when (provider) {
-                StreamingProvider.AUDIUS -> syncAudius(cleanCred, customLabel)
-                StreamingProvider.SPOTIFY -> syncSpotify(cleanCred, customLabel)
-                StreamingProvider.YANDEX -> syncYandex(cleanCred, customLabel)
-                StreamingProvider.SOUNDCLOUD -> syncSoundCloud(cleanCred, customLabel)
-                StreamingProvider.VK -> syncVk(cleanCred, customLabel)
+                StreamingProvider.AUDIUS -> syncAudius(effectiveCred, customLabel)
+                StreamingProvider.SPOTIFY -> syncSpotify(effectiveCred, customLabel)
+                StreamingProvider.YANDEX -> {
+                    val (label, songs, fixedToken) = syncYandexDetailed(effectiveCred, customLabel)
+                    effectiveCred = fixedToken
+                    label to songs
+                }
+                StreamingProvider.SOUNDCLOUD -> syncSoundCloud(effectiveCred, customLabel)
+                StreamingProvider.VK -> syncVk(effectiveCred, customLabel)
             }
             if (tracks.isEmpty()) {
                 return@withContext Result.failure(Exception("Не удалось загрузить треки. Проверьте ссылку, @handle или токен."))
             }
-            val accountId = provider.id + "-" + Math.abs((accountLabel + cleanCred).hashCode())
+            val accountId = provider.id + "-" + Math.abs((accountLabel + effectiveCred).hashCode())
             val account = StreamingAccount(
                 id = accountId,
                 providerId = provider.id,
                 displayName = accountLabel,
-                credential = cleanCred,
+                credential = effectiveCred,
                 addedAt = System.currentTimeMillis(),
                 tracks = tracks
             )
-            val updated = listOf(account) + loadSavedAccounts().filterNot { it.id == accountId }
-            saveAccounts(updated)
+            saveOrUpdateAccount(account)
             Result.success(account)
         } catch (e: Exception) {
             Result.failure(e)
@@ -398,17 +406,29 @@ class StreamingAccountRepository(private val context: Context) {
         }
     }
 
-    private suspend fun syncYandex(tokenInput: String, customLabel: String): Pair<String, List<Song>> {
+    private suspend fun syncYandexDetailed(tokenInput: String, customLabel: String): Triple<String, List<Song>, String> {
         val yandexRepo = YandexMusicRepository()
-        val cleanToken = yandexRepo.sanitizeToken(tokenInput)
-        if (cleanToken.isBlank()) throw Exception("Введите OAuth-токен Яндекс Музыки")
+        val rawClean = yandexRepo.sanitizeToken(tokenInput)
+        if (rawClean.isBlank()) throw Exception("Введите OAuth-токен Яндекс Музыки")
+
+        val accountInfo = yandexRepo.fetchAccountInfoResult(rawClean).getOrElse { throw it }
+        val cleanToken = accountInfo.effectiveToken
+        val resolvedUid = accountInfo.uid
+
         com.tohsoft.music.data.security.SecureTokenStorage
             .getEncryptedPrefs(context, "mp3pro_yandex_secure_token")
             .edit()
             .putString("yandex_oauth_token", cleanToken)
             .apply()
-        val resolvedUid = yandexRepo.fetchAccountUidResult(cleanToken).getOrElse { throw it }
-        val ids = yandexRepo.getLikedTrackIds(cleanToken, resolvedUid).getOrElse { throw it }
+
+        var ids = yandexRepo.getLikedTrackIds(cleanToken, resolvedUid).getOrElse { throw it }
+        if (ids.isEmpty()) {
+            ids = yandexRepo.getPlaylistFallbackTrackIds(cleanToken, resolvedUid).getOrDefault(emptyList())
+        }
+        if (ids.isEmpty()) {
+            throw Exception("На аккаунте Яндекс (${accountInfo.displayName}) нет треков в «Мне нравится» и плейлистах. Нажмите «Сменить» в окне входа, чтобы войти под другим аккаунтом.")
+        }
+
         val allMeta = mutableListOf<com.tohsoft.music.data.yandex.YandexTrack>()
         for (chunk in ids.chunked(100)) {
             val batch = yandexRepo.getTracksMetadata(cleanToken, chunk).getOrNull().orEmpty()
@@ -416,7 +436,7 @@ class StreamingAccountRepository(private val context: Context) {
         }
         val songs = allMeta.map { yt ->
             Song(
-                id = -Math.abs(("ym_" + yt.id).hashCode().toLong()) - 40_000L,
+                id = -Math.abs(("ym_" + resolvedUid + "_" + yt.id).hashCode().toLong()) - 40_000L,
                 title = yt.title,
                 artist = yt.artist,
                 album = yt.album,
@@ -430,7 +450,8 @@ class StreamingAccountRepository(private val context: Context) {
                 streamingProvider = "yandex"
             )
         }
-        return (customLabel.ifBlank { "Яндекс Музыка" }) to songs
+        val autoName = "Яндекс: ${accountInfo.displayName}"
+        return Triple(customLabel.ifBlank { autoName }, songs, cleanToken)
     }
 
     private fun syncSoundCloud(tokenInput: String, customLabel: String): Pair<String, List<Song>> {
@@ -641,12 +662,17 @@ class StreamingAccountRepository(private val context: Context) {
                 "vk" -> {
                     val ownerAndId = uri.lastPathSegment.orEmpty()
                     val fallbackUrl = uri.getQueryParameter("fallback").orEmpty()
-                    val vkToken = com.tohsoft.music.data.security.SecureTokenStorage
-                        .getEncryptedPrefs(context, "mp3pro_vk_secure_token")
-                        .getString("vk_oauth_token", "")
-                        .orEmpty()
+                    val allSaved = loadSavedAccounts()
+                    val activeId = getActiveAccountId()
+                    val vkToken = allSaved.firstOrNull { it.id == activeId && it.providerId == "vk" }?.credential.orEmpty()
                         .ifBlank {
-                            loadSavedAccounts().firstOrNull { it.providerId == "vk" }?.credential.orEmpty()
+                            com.tohsoft.music.data.security.SecureTokenStorage
+                                .getEncryptedPrefs(context, "mp3pro_vk_secure_token")
+                                .getString("vk_oauth_token", "")
+                                .orEmpty()
+                        }
+                        .ifBlank {
+                            allSaved.firstOrNull { it.providerId == "vk" }?.credential.orEmpty()
                         }
                     if (vkToken.isNotBlank() && ownerAndId.isNotBlank()) {
                         val req = Request.Builder()
@@ -672,12 +698,17 @@ class StreamingAccountRepository(private val context: Context) {
                 "soundcloud" -> {
                     val trackId = uri.lastPathSegment.orEmpty()
                     val query = uri.getQueryParameter("q").orEmpty().ifBlank { "${song.artist} ${song.title}" }
-                    val scToken = com.tohsoft.music.data.security.SecureTokenStorage
-                        .getEncryptedPrefs(context, "mp3pro_sc_secure_token")
-                        .getString("soundcloud_oauth_token", "")
-                        .orEmpty()
+                    val allSaved = loadSavedAccounts()
+                    val activeId = getActiveAccountId()
+                    val scToken = allSaved.firstOrNull { it.id == activeId && it.providerId == "soundcloud" }?.credential.orEmpty()
                         .ifBlank {
-                            loadSavedAccounts().firstOrNull { it.providerId == "soundcloud" }?.credential.orEmpty()
+                            com.tohsoft.music.data.security.SecureTokenStorage
+                                .getEncryptedPrefs(context, "mp3pro_sc_secure_token")
+                                .getString("soundcloud_oauth_token", "")
+                                .orEmpty()
+                        }
+                        .ifBlank {
+                            allSaved.firstOrNull { it.providerId == "soundcloud" }?.credential.orEmpty()
                         }
                     if (scToken.isNotBlank() && trackId.isNotBlank() && trackId != "0") {
                         val infoReq = Request.Builder()

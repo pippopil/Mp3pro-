@@ -11,6 +11,7 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
@@ -31,7 +32,7 @@ import com.tohsoft.music.data.streaming.StreamingProvider
 import java.util.concurrent.atomic.AtomicBoolean
 
 private const val YANDEX_OAUTH_URL =
-    "https://oauth.yandex.ru/authorize?response_type=token&client_id=23cabbbdc6cd418abb4b39c32c41195d"
+    "https://oauth.yandex.ru/authorize?response_type=token&client_id=23cabbbdc6cd418abb4b39c32c41195d&force_confirm=yes"
 
 private const val VK_OAUTH_URL =
     "https://oauth.vk.com/authorize?client_id=2685278&scope=audio,offline&redirect_uri=https://oauth.vk.com/blank.html&display=mobile&response_type=token&v=5.131"
@@ -181,12 +182,14 @@ private fun isAllowedProviderUrl(provider: StreamingProvider, url: String): Bool
 @Composable
 fun YandexOAuthWebViewDialog(
     onTokenCaptured: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    clearCookiesOnOpen: Boolean = false
 ) {
     StreamingOAuthWebViewDialog(
         provider = StreamingProvider.YANDEX,
         onCredentialCaptured = onTokenCaptured,
-        onDismiss = onDismiss
+        onDismiss = onDismiss,
+        clearCookiesOnOpen = clearCookiesOnOpen
     )
 }
 
@@ -195,7 +198,8 @@ fun YandexOAuthWebViewDialog(
 fun StreamingOAuthWebViewDialog(
     provider: StreamingProvider,
     onCredentialCaptured: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    clearCookiesOnOpen: Boolean = false
 ) {
     val startUrl = remember(provider) {
         when (provider) {
@@ -329,6 +333,28 @@ fun StreamingOAuthWebViewDialog(
                             }
                         }
                         TextButton(
+                            onClick = {
+                                try {
+                                    captured.set(false)
+                                    val cm = CookieManager.getInstance()
+                                    cm.removeAllCookies {
+                                        cm.flush()
+                                        try { WebStorage.getInstance().deleteAllData() } catch (_: Exception) {}
+                                        mainHandler.post {
+                                            webViewRef?.clearCache(true)
+                                            webViewRef?.clearHistory()
+                                            webViewRef?.loadUrl(startUrl)
+                                        }
+                                    }
+                                } catch (_: Exception) {
+                                    webViewRef?.loadUrl(startUrl)
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                        ) {
+                            Text("Сменить", color = accentColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                        TextButton(
                             onClick = { webViewRef?.loadUrl(startUrl) },
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
                         ) {
@@ -407,11 +433,12 @@ fun StreamingOAuthWebViewDialog(
                                             deliverCaptured(view, tok)
                                         }
                                     }
-                                    StreamingProvider.SOUNDCLOUD,
-                                    StreamingProvider.VK,
-                                    StreamingProvider.YANDEX -> {
+                                    StreamingProvider.SOUNDCLOUD -> {
                                         deliverCaptured(view, tok)
                                     }
+                                    // Яндекс и VK отдают чистый OAuth access_token строго в redirect URL (не перехватываем сторонние заголовки Passport/API)
+                                    StreamingProvider.VK,
+                                    StreamingProvider.YANDEX,
                                     StreamingProvider.AUDIUS -> Unit
                                 }
                             }
@@ -430,7 +457,7 @@ fun StreamingOAuthWebViewDialog(
                                 if (!url.isNullOrBlank()) {
                                     mainHandler.post { currentPageUrl = url }
                                 }
-                                // 1) Перехват access_token из URL (Яндекс ID, VK ID и OAuth Implicit Flow)
+                                // 1) Перехват access_token строго из OAuth redirect URL (Яндекс ID, VK ID и OAuth Implicit Flow)
                                 val urlToken = extractAccessTokenFromUrl(url)
                                 if (urlToken != null && (provider == StreamingProvider.YANDEX || provider == StreamingProvider.VK || provider == StreamingProvider.SPOTIFY || provider == StreamingProvider.SOUNDCLOUD)) {
                                     deliverCaptured(view, urlToken)
@@ -472,11 +499,12 @@ fun StreamingOAuthWebViewDialog(
                                         val reqUrl = request.url?.toString().orEmpty()
                                         val headerTok = extractAuthHeaderToken(request.requestHeaders)
                                         if (headerTok != null) {
+                                            // Для Яндекса и VK НЕ перехватываем случайные заголовки Passport/Metrika — только OAuth redirect URL!
                                             val isMatchingApi = when (provider) {
                                                 StreamingProvider.SPOTIFY -> reqUrl.contains("spotify.com", ignoreCase = true)
                                                 StreamingProvider.SOUNDCLOUD -> reqUrl.contains("soundcloud.com", ignoreCase = true)
-                                                StreamingProvider.VK -> reqUrl.contains("vk.com", ignoreCase = true)
-                                                StreamingProvider.YANDEX -> reqUrl.contains("yandex", ignoreCase = true)
+                                                StreamingProvider.VK,
+                                                StreamingProvider.YANDEX,
                                                 StreamingProvider.AUDIUS -> false
                                             }
                                             if (isMatchingApi) {
@@ -531,7 +559,18 @@ fun StreamingOAuthWebViewDialog(
                             }
 
                             webViewRef = this
-                            loadUrl(startUrl)
+                            if (clearCookiesOnOpen) {
+                                cm.removeAllCookies {
+                                    cm.flush()
+                                    try { WebStorage.getInstance().deleteAllData() } catch (_: Exception) {}
+                                    mainHandler.post {
+                                        clearCache(true)
+                                        loadUrl(startUrl)
+                                    }
+                                }
+                            } else {
+                                loadUrl(startUrl)
+                            }
                         }
                     }
                 )

@@ -57,7 +57,7 @@ jobs:
           elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF#refs/tags/v}"
           else
-            VER="1.0.0"
+            VER="1.1.0"
           fi
           VER="${VER%-car}"
           IS_PRE="false"
@@ -68,6 +68,24 @@ jobs:
           echo "IS_PRERELEASE=$IS_PRE" >> $GITHUB_ENV
           echo "Determined version: $VER (prerelease=$IS_PRE)"
 
+      - name: 🔐 Decode Permanent Release Keystore
+        env:
+          SIGNING_KEY_B64: ${{ secrets.SIGNING_KEY }}
+          KEY_ALIAS_SECRET: ${{ secrets.KEY_ALIAS }}
+          KEY_STORE_PASSWORD_SECRET: ${{ secrets.KEY_STORE_PASSWORD }}
+          KEY_PASSWORD_SECRET: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$SIGNING_KEY_B64" ] && [ -n "$KEY_ALIAS_SECRET" ] && [ -n "$KEY_STORE_PASSWORD_SECRET" ] && [ -n "$KEY_PASSWORD_SECRET" ]; then
+            KS_FILE="$RUNNER_TEMP/mp3playerpro-release.keystore"
+            printf '%s' "$SIGNING_KEY_B64" | tr -d '\n\r ' | base64 -d > "$KS_FILE"
+            echo "RELEASE_KEYSTORE_PATH=$KS_FILE" >> $GITHUB_ENV
+            echo "HAS_RELEASE_KEYSTORE=true" >> $GITHUB_ENV
+            echo "Permanent release keystore decoded successfully ($(wc -c < "$KS_FILE") bytes)"
+          else
+            echo "HAS_RELEASE_KEYSTORE=false" >> $GITHUB_ENV
+            echo "WARNING: Release keystore secrets not set, falling back to debug keystore"
+          fi
+
       - name: 🧪 Run Unit Tests
         run: ./gradlew testStandardDebugUnitTest --stacktrace
 
@@ -75,73 +93,77 @@ jobs:
         env:
           VERSION_NAME: ${{ env.VERSION_NAME }}
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
+          RELEASE_KEYSTORE_PATH: ${{ env.RELEASE_KEYSTORE_PATH }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: ./gradlew assembleStandardRelease bundleStandardRelease --stacktrace
 
       - name: 🚗 Build Car Head Unit Edition (APK, targetSdk 28)
         env:
           VERSION_NAME: ${{ env.VERSION_NAME }}
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
+          RELEASE_KEYSTORE_PATH: ${{ env.RELEASE_KEYSTORE_PATH }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: ./gradlew assembleCarRelease --stacktrace
-
-      - name: ✍️ Sign Standard APK (Release Keystore if configured)
-        uses: r0adkll/sign-android-release@v1
-        id: sign_standard
-        with:
-          releaseDirectory: app/build/outputs/apk/standard/release
-          signingKey: ${{ secrets.SIGNING_KEY }}
-          alias: ${{ secrets.KEY_ALIAS }}
-          keyStorePassword: ${{ secrets.KEY_STORE_PASSWORD }}
-          keyPassword: ${{ secrets.KEY_PASSWORD }}
-        continue-on-error: true
-
-      - name: ✍️ Sign Car APK (Release Keystore if configured)
-        uses: r0adkll/sign-android-release@v1
-        id: sign_car
-        with:
-          releaseDirectory: app/build/outputs/apk/car/release
-          signingKey: ${{ secrets.SIGNING_KEY }}
-          alias: ${{ secrets.KEY_ALIAS }}
-          keyStorePassword: ${{ secrets.KEY_STORE_PASSWORD }}
-          keyPassword: ${{ secrets.KEY_PASSWORD }}
-        continue-on-error: true
 
       - name: 📦 Collect Standard & Car Artifacts
         run: |
           mkdir -p release-standard release-car
-          if ls app/build/outputs/apk/standard/release/*-signed.apk 1> /dev/null 2>&1; then
-            cp app/build/outputs/apk/standard/release/*-signed.apk release-standard/MP3PlayerPro.apk
-            echo "CUSTOM_SIGNED_STANDARD=true" >> $GITHUB_ENV
-          else
-            cp app/build/outputs/apk/standard/release/*.apk release-standard/MP3PlayerPro.apk
-          fi
+          cp app/build/outputs/apk/standard/release/*.apk release-standard/MP3PlayerPro.apk
           if ls app/build/outputs/bundle/standardRelease/*.aab 1> /dev/null 2>&1; then
             cp app/build/outputs/bundle/standardRelease/*.aab release-standard/MP3PlayerPro.aab
           fi
-          if ls app/build/outputs/apk/car/release/*-signed.apk 1> /dev/null 2>&1; then
-            cp app/build/outputs/apk/car/release/*-signed.apk release-car/MP3PlayerPro-Car.apk
-            echo "CUSTOM_SIGNED_CAR=true" >> $GITHUB_ENV
-          else
-            cp app/build/outputs/apk/car/release/*.apk release-car/MP3PlayerPro-Car.apk
-          fi
+          cp app/build/outputs/apk/car/release/*.apk release-car/MP3PlayerPro-Car.apk
 
-      - name: 🔍 Verify & Align Both APKs (Android 9+ Compatibility)
+      - name: 🔍 Align, Sign (v1+v2 Clean) & Verify Both APKs
+        env:
+          RELEASE_KEYSTORE_PATH: ${{ env.RELEASE_KEYSTORE_PATH }}
+          HAS_RELEASE_KEYSTORE: ${{ env.HAS_RELEASE_KEYSTORE }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           BUILD_TOOLS=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
           echo "Using build-tools: $BUILD_TOOLS"
           sign_and_verify() {
             local APK="$1"
-            local IS_CUSTOM="$2"
-            echo "=== Aligning & verifying $APK ==="
-            if [ "$IS_CUSTOM" != "true" ] && [ -f "$HOME/.android/debug.keystore" ]; then
-              "$BUILD_TOOLS/zipalign" -f -p 4 "$APK" "${APK}.aligned"
-              mv "${APK}.aligned" "$APK"
-              "$BUILD_TOOLS/apksigner" sign                 --ks "$HOME/.android/debug.keystore"                 --ks-pass pass:android                 --ks-key-alias androiddebugkey                 --key-pass pass:android                 --v1-signing-enabled true                 --v2-signing-enabled true                 --v3-signing-enabled false                 --v4-signing-enabled false                 --min-sdk-version 21                 "$APK"
+            echo "=== Aligning, signing & verifying $APK ==="
+            "$BUILD_TOOLS/zipalign" -f -p 4 "$APK" "${APK}.aligned"
+            mv "${APK}.aligned" "$APK"
+            if [ "$HAS_RELEASE_KEYSTORE" = "true" ] && [ -f "$RELEASE_KEYSTORE_PATH" ]; then
+              "$BUILD_TOOLS/apksigner" sign \
+                --ks "$RELEASE_KEYSTORE_PATH" \
+                --ks-pass "env:KEY_STORE_PASSWORD" \
+                --ks-key-alias "$KEY_ALIAS" \
+                --key-pass "env:KEY_PASSWORD" \
+                --v1-signing-enabled true \
+                --v2-signing-enabled true \
+                --v3-signing-enabled false \
+                --v4-signing-enabled false \
+                --min-sdk-version 21 \
+                "$APK"
+            elif [ -f "$HOME/.android/debug.keystore" ]; then
+              "$BUILD_TOOLS/apksigner" sign \
+                --ks "$HOME/.android/debug.keystore" \
+                --ks-pass pass:android \
+                --ks-key-alias androiddebugkey \
+                --key-pass pass:android \
+                --v1-signing-enabled true \
+                --v2-signing-enabled true \
+                --v3-signing-enabled false \
+                --v4-signing-enabled false \
+                --min-sdk-version 21 \
+                "$APK"
             fi
-            "$BUILD_TOOLS/apksigner" verify --verbose --min-sdk-version 21 --max-sdk-version 28 "$APK"
+            "$BUILD_TOOLS/apksigner" verify --verbose --print-certs --min-sdk-version 21 --max-sdk-version 28 "$APK"
             "$BUILD_TOOLS/aapt2" dump badging "$APK" | head -n 5
           }
-          sign_and_verify "release-standard/MP3PlayerPro.apk" "${CUSTOM_SIGNED_STANDARD:-false}"
-          sign_and_verify "release-car/MP3PlayerPro-Car.apk" "${CUSTOM_SIGNED_CAR:-false}"
+          sign_and_verify "release-standard/MP3PlayerPro.apk"
+          sign_and_verify "release-car/MP3PlayerPro-Car.apk"
+          rm -f "$RELEASE_KEYSTORE_PATH"
 
       - name: 🚀 Upload Standard Artifacts
         uses: actions/upload-artifact@v4
@@ -169,11 +191,19 @@ jobs:
           body: |
             ### 📱 MP3 Player Pro v${{ env.VERSION_NAME }} (Обычная версия)
 
-            Версия для смартфонов и планшетов (**Android 9–15**, `targetSdk 34`).
+            Версия для смартфонов и планшетов (**Android 9–15**, `targetSdk 34`), подписанная постоянным release-ключом.
 
             #### 📦 Файлы:
-            * **`MP3PlayerPro.apk`** — установка на смартфон / планшет
-            * **`MP3PlayerPro.aab`** — пакет для Google Play Console
+            * **`MP3PlayerPro.apk`** — установка на смартфон / планшет (обновления ставятся поверх без удаления)
+            * **`MP3PlayerPro.aab`** — подписанный пакет для Google Play / RuStore
+
+            #### ✨ Новое в релизе:
+            * **Постоянный release-ключ подписи** — обновления устанавливаются поверх без переустановки.
+            * **In-App Update** — проверка и установка свежих релизов GitHub в один тап из Настроек.
+            * **Умный дисковый кэш стриминга (1–2 ГБ)** — предбуферизация следующего трека и офлайн-кэш на трассе.
+            * **Audio Focus для навигатора** — выбор поведения при голосовых подсказках (приглушать / пауза).
+            * **Мультиаккаунты** — переключение аккаунтов с очисткой списка треков перед загрузкой нового аккаунта и исправлением входа Яндекс ID.
+            * **Автосохранение краш-логов** в папку `Download/`.
 
             > 🚗 Для автомобильного ГУ (Android 9) используйте отдельный релиз: **MP3 Player Pro Car v${{ env.VERSION_NAME }}** (`v${{ env.VERSION_NAME }}-car`).
 
@@ -191,13 +221,15 @@ jobs:
           body: |
             ### 🚗 MP3 Player Pro Car v${{ env.VERSION_NAME }} (Для автомобильного ГУ)
 
-            Специальная сборка для автомобильных головных устройств (**Android 9+**, нативный `targetSdk 28`, чистая подпись v1+v2).
+            Специальная сборка для автомобильных головных устройств (**Android 9+**, нативный `targetSdk 28`, постоянный release-ключ, чистая подпись v1+v2).
 
             #### 📦 Файл для установки:
             * **`MP3PlayerPro-Car.apk`**
 
-            #### ✨ Особенности сборки для ГУ:
-            * Нативный `targetSdk 28` и чистая подпись v1+v2 без лишних метаданных — устанавливается на ГУ без ошибки синтаксического анализа.
-            * Поддержка аппаратных кнопок на руле (`Play/Pause`, `Next`, `Previous`).
-            * Экран ГУ не гаснет во время работы плеера, отключено случайное переключение от тряски и камера-островок.
-            * Прямое сохранение и загрузка резервной копии настроек через `Download/` без системного `DocumentsUI`.
+            #### ✨ Особенности и новинки сборки для ГУ:
+            * **Постоянный release-ключ** (v1+v2 без v3/v4) — обновления ставятся поверх прямо из приложения без флешки.
+            * **Быстрое переключение нескольких аккаунтов** на главном экране с полной очисткой списка треков перед загрузкой нового аккаунта.
+            * **Исправлен вход Яндекс ID на ГУ** — принудительный выбор аккаунта, кнопка смены аккаунта (сброс cookies) и автоисправление токенов `y0__`.
+            * **Audio Focus для навигатора** — приглушение музыки (ducking) или автопауза при подсказках.
+            * **Умный дисковый кэш (1–2 ГБ)** — буферизация стриминга заранее, чтобы музыка не обрывалась на трассе.
+            * **Краш-логи в `Download/`** — автоматическая запись отчёта об ошибке без ADB.

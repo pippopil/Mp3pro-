@@ -41,11 +41,14 @@ import androidx.compose.material3.MaterialTheme
 import com.tohsoft.music.data.model.Song
 import com.tohsoft.music.service.DynamicIslandOverlayService
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
+import com.tohsoft.music.data.update.AppUpdateManager
 import com.tohsoft.music.ui.screens.MainPlayerScreen
 import com.tohsoft.music.viewmodel.MusicPlayerViewModel
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.math.sqrt
@@ -201,6 +204,16 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 val uiState by viewModel.uiState.collectAsState()
+
+                LaunchedEffect(uiState.pendingInstallApkPath) {
+                    val apkPath = uiState.pendingInstallApkPath ?: return@LaunchedEffect
+                    val file = File(apkPath)
+                    if (file.exists()) {
+                        val (_, msg) = AppUpdateManager().launchApkInstaller(this@MainActivity, file)
+                        Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                    }
+                    viewModel.consumePendingInstallApk()
+                }
 
                 MainPlayerScreen(
                     uiState = uiState,
@@ -403,7 +416,14 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                             )
                         }
                         startActivity(Intent.createChooser(shareIntent, "Поделиться MP3 Player Pro"))
-                    }
+                    },
+                    onSetNavAudioFocusMode = { mode -> viewModel.setNavAudioFocusMode(mode) },
+                    onSetStreamCacheLimit = { mb -> viewModel.setStreamCacheLimitMb(mb) },
+                    onClearStreamCache = { viewModel.clearStreamCache() },
+                    onCheckForUpdate = { viewModel.checkForAppUpdate() },
+                    onDownloadAndInstallUpdate = { viewModel.downloadAndInstallUpdate() },
+                    onDismissUpdateDialog = { viewModel.dismissUpdateDialog() },
+                    onSaveDiagnosticLog = { viewModel.saveDiagnosticLogToDownload() }
                 )
             }
         }

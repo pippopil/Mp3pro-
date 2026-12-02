@@ -27,7 +27,9 @@ class SettingsBackupManager(private val context: Context) {
         val rememberPlayback: Boolean,
         val fadeInOut: Boolean,
         val shakeToSkip: Boolean,
-        val hideShortSongs: Boolean
+        val hideShortSongs: Boolean,
+        val navAudioFocusMode: String = "duck",
+        val streamCacheLimitMb: Int = 1536
     )
 
     fun serialize(payload: BackupPayload): String {
@@ -63,6 +65,8 @@ class SettingsBackupManager(private val context: Context) {
             put("fadeInOut", payload.fadeInOut)
             put("shakeToSkip", payload.shakeToSkip)
             put("hideShortSongs", payload.hideShortSongs)
+            put("navAudioFocusMode", payload.navAudioFocusMode)
+            put("streamCacheLimitMb", payload.streamCacheLimitMb)
         }.toString(2)
     }
 
@@ -120,7 +124,9 @@ class SettingsBackupManager(private val context: Context) {
                     rememberPlayback = obj.optBoolean("rememberPlayback", true),
                     fadeInOut = obj.optBoolean("fadeInOut", false),
                     shakeToSkip = obj.optBoolean("shakeToSkip", false),
-                    hideShortSongs = obj.optBoolean("hideShortSongs", false)
+                    hideShortSongs = obj.optBoolean("hideShortSongs", false),
+                    navAudioFocusMode = obj.optString("navAudioFocusMode", "duck").takeIf { it == "duck" || it == "pause" } ?: "duck",
+                    streamCacheLimitMb = obj.optInt("streamCacheLimitMb", 1536).coerceIn(512, 2048)
                 )
             )
         } catch (e: Exception) {
