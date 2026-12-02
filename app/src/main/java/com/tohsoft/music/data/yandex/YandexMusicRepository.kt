@@ -81,8 +81,8 @@ class YandexMusicRepository(
             trimmed
         }
         return extracted
-            .replace(Regex("^(?i)(OAuth|Bearer)\s+"), "")
-            .replace(Regex("[\s\u200B\uFEFF"'<>]"), "")
+            .replace(Regex("^(?i)(OAuth|Bearer)\\s+"), "")
+            .replace(Regex("[\\s\\u200B\\uFEFF\\u0022'<>]"), "")
             .trim()
     }
 
