@@ -6,28 +6,39 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.KeyEvent
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
+import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaConstants
+import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
-import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
+import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.tohsoft.music.MainActivity
 import com.tohsoft.music.R
+import com.tohsoft.music.data.model.Song
+import com.tohsoft.music.data.model.UserPlaylist
+import com.tohsoft.music.data.streaming.StreamingAccount
 
-class MediaNotificationService : MediaSessionService() {
+class MediaNotificationService : MediaLibraryService() {
 
     interface MediaCallbacks {
         fun onPlay()
@@ -36,16 +47,31 @@ class MediaNotificationService : MediaSessionService() {
         fun onNext()
         fun onPrev()
         fun onCloseApp()
+        fun onPlaySongFromAuto(songId: Long, contextType: String?, contextId: String?) {}
     }
 
-    private var mediaSession: MediaSession? = null
+    private var mediaSession: MediaLibrarySession? = null
     private var internalFallbackPlayer: ExoPlayer? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     companion object {
         const val CHANNEL_ID = "mp3_pro_media_session_channel"
         const val NOTIFICATION_ID = 1002
         const val ACTION_START_FOREGROUND = "com.tohsoft.music.ACTION_START_MEDIA_SESSION"
         const val COMMAND_CLOSE_PLAYER = "com.tohsoft.music.COMMAND_CLOSE_PLAYER"
+
+        // Идентификаторы узлов дерева каталога Android Auto
+        const val ROOT_ID = "mp3pro_root"
+        const val CAT_PLAYLISTS = "cat_playlists"
+        const val CAT_SONGS = "cat_songs"
+        const val CAT_FOLDERS = "cat_folders"
+        const val CAT_ACCOUNTS = "cat_accounts"
+        const val PREFIX_PLAYLIST = "pl:"
+        const val PREFIX_PLAYLIST_YANDEX = "pl:yandex_liked"
+        const val PREFIX_FOLDER = "fld:"
+        const val PREFIX_ACCOUNT = "acc:"
+        const val ACCOUNT_LOCAL = "local"
+        const val PREFIX_SONG = "song:"
 
         @Volatile
         var sharedExoPlayer: ExoPlayer? = null
@@ -54,13 +80,59 @@ class MediaNotificationService : MediaSessionService() {
         @Volatile
         var mediaCallbacks: MediaCallbacks? = null
 
+        @Volatile
+        private var activeInstance: MediaNotificationService? = null
+
+        @Volatile
+        private var cachedSongs: List<Song> = emptyList()
+
+        @Volatile
+        private var cachedPlaylists: List<UserPlaylist> = emptyList()
+
+        @Volatile
+        private var cachedAccounts: List<StreamingAccount> = emptyList()
+
+        @Volatile
+        private var lastAutoContextType: String? = null
+
+        @Volatile
+        private var lastAutoContextId: String? = null
+
         fun attachPlayer(player: ExoPlayer) {
             sharedExoPlayer = player
+        }
+
+        /**
+         * Синхронизирует каталог треков, плейлистов и аккаунтов с Android Auto MediaLibrarySession.
+         */
+        fun syncLibraryCatalog(
+            songs: List<Song>,
+            playlists: List<UserPlaylist>,
+            accounts: List<StreamingAccount>
+        ) {
+            cachedSongs = songs
+            cachedPlaylists = playlists
+            cachedAccounts = accounts
+            activeInstance?.notifyLibraryUpdated()
+        }
+    }
+
+    private fun notifyLibraryUpdated() {
+        mainHandler.post {
+            val session = mediaSession ?: return@post
+            try {
+                session.notifyChildrenChanged(ROOT_ID, 4, null)
+                session.notifyChildrenChanged(CAT_PLAYLISTS, cachedPlaylists.size + 1, null)
+                session.notifyChildrenChanged(CAT_SONGS, cachedSongs.size, null)
+                session.notifyChildrenChanged(CAT_FOLDERS, cachedSongs.map { it.folderName }.distinct().size, null)
+                session.notifyChildrenChanged(CAT_ACCOUNTS, cachedAccounts.size + 1, null)
+            } catch (_: Exception) {}
         }
     }
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         createNotificationChannel()
 
         val notificationProvider = DefaultMediaNotificationProvider.Builder(this)
@@ -90,6 +162,8 @@ class MediaNotificationService : MediaSessionService() {
                         Player.COMMAND_PLAY_PAUSE,
                         Player.COMMAND_PREPARE,
                         Player.COMMAND_STOP,
+                        Player.COMMAND_SET_MEDIA_ITEM,
+                        Player.COMMAND_CHANGE_MEDIA_ITEMS,
                         Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
                         Player.COMMAND_SEEK_TO_NEXT,
                         Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
@@ -106,6 +180,8 @@ class MediaNotificationService : MediaSessionService() {
                     Player.COMMAND_PLAY_PAUSE,
                     Player.COMMAND_PREPARE,
                     Player.COMMAND_STOP,
+                    Player.COMMAND_SET_MEDIA_ITEM,
+                    Player.COMMAND_CHANGE_MEDIA_ITEMS,
                     Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
                     Player.COMMAND_SEEK_TO_NEXT,
                     Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
@@ -192,14 +268,13 @@ class MediaNotificationService : MediaSessionService() {
             .setSessionCommand(SessionCommand(COMMAND_CLOSE_PLAYER, Bundle.EMPTY))
             .build()
 
-        mediaSession = MediaSession.Builder(this, bridgedPlayer)
+        mediaSession = MediaLibrarySession.Builder(this, bridgedPlayer, MediaLibraryCallback())
             .setSessionActivity(sessionActivityIntent)
-            .setCallback(MediaSessionCallback())
             .setCustomLayout(listOf(closeButton))
             .build()
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
         return mediaSession
     }
 
@@ -251,6 +326,9 @@ class MediaNotificationService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        if (activeInstance === this) {
+            activeInstance = null
+        }
         mediaSession?.run {
             release()
             mediaSession = null
@@ -289,7 +367,7 @@ class MediaNotificationService : MediaSessionService() {
                 "MP3 Player Pro",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Управление воспроизведением, обложка и перемотка для Android 14+"
+                description = "Управление воспроизведением, Android Auto, обложка и перемотка"
                 setShowBadge(false)
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
@@ -298,19 +376,334 @@ class MediaNotificationService : MediaSessionService() {
         }
     }
 
-    private inner class MediaSessionCallback : MediaSession.Callback {
+    private fun buildBrowsableItem(
+        mediaId: String,
+        title: String,
+        subtitle: String? = null,
+        mediaType: Int = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED
+    ): MediaItem {
+        val meta = MediaMetadata.Builder()
+            .setTitle(title)
+            .setSubtitle(subtitle)
+            .setIsBrowsable(true)
+            .setIsPlayable(false)
+            .setMediaType(mediaType)
+            .build()
+        return MediaItem.Builder()
+            .setMediaId(mediaId)
+            .setMediaMetadata(meta)
+            .build()
+    }
+
+    private fun buildPlayableSongItem(song: Song): MediaItem {
+        val artworkUri = song.coverUrl?.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            ?: song.albumArtUri
+        val meta = MediaMetadata.Builder()
+            .setTitle(song.title)
+            .setArtist(song.artist)
+            .setAlbumTitle(song.album)
+            .setArtworkUri(artworkUri)
+            .setIsBrowsable(false)
+            .setIsPlayable(true)
+            .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+            .build()
+        return MediaItem.Builder()
+            .setMediaId(PREFIX_SONG + song.id)
+            .setUri(song.contentUri)
+            .setMediaMetadata(meta)
+            .build()
+    }
+
+    private fun paginate(items: List<MediaItem>, page: Int, pageSize: Int): ImmutableList<MediaItem> {
+        if (items.isEmpty()) return ImmutableList.of()
+        if (pageSize <= 0 || page < 0) return ImmutableList.copyOf(items)
+        val from = (page * pageSize).coerceAtMost(items.size)
+        val to = (from + pageSize).coerceAtMost(items.size)
+        return ImmutableList.copyOf(items.subList(from, to))
+    }
+
+    private fun findAllKnownSongs(): List<Song> {
+        val byId = LinkedHashMap<Long, Song>()
+        cachedSongs.forEach { byId[it.id] = it }
+        cachedAccounts.forEach { acc ->
+            acc.tracks.forEach { t -> byId.putIfAbsent(t.id, t) }
+        }
+        return byId.values.toList()
+    }
+
+    private inner class MediaLibraryCallback : MediaLibrarySession.Callback {
 
         override fun onConnect(
             session: MediaSession,
             controller: MediaSession.ControllerInfo
         ): MediaSession.ConnectionResult {
-            val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
+            val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
                 .buildUpon()
                 .add(SessionCommand(COMMAND_CLOSE_PLAYER, Bundle.EMPTY))
                 .build()
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailableSessionCommands(sessionCommands)
                 .build()
+        }
+
+        override fun onGetLibraryRoot(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            params: LibraryParams?
+        ): ListenableFuture<LibraryResult<MediaItem>> {
+            val rootExtras = Bundle().apply {
+                putBoolean(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_SUPPORTED, true)
+                putInt(
+                    MediaConstants.EXTRAS_KEY_CONTENT_STYLE_BROWSABLE,
+                    MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM
+                )
+                putInt(
+                    MediaConstants.EXTRAS_KEY_CONTENT_STYLE_PLAYABLE,
+                    MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM
+                )
+            }
+            val rootItem = buildBrowsableItem(
+                mediaId = ROOT_ID,
+                title = "MP3 Player Pro",
+                subtitle = "Медиатека",
+                mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED
+            )
+            val resultParams = LibraryParams.Builder().setExtras(rootExtras).build()
+            return Futures.immediateFuture(LibraryResult.ofItem(rootItem, resultParams))
+        }
+
+        override fun onGetChildren(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            parentId: String,
+            page: Int,
+            pageSize: Int,
+            params: LibraryParams?
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+            val children: List<MediaItem> = when {
+                parentId == ROOT_ID -> {
+                    val yandexCount = findAllKnownSongs().count { it.streamingProvider == "yandex" }
+                    val playlistsTotal = cachedPlaylists.size + if (yandexCount > 0) 1 else 0
+                    val foldersTotal = cachedSongs.map { it.folderName }.distinct().size
+                    listOf(
+                        buildBrowsableItem(
+                            CAT_PLAYLISTS,
+                            "Плейлисты",
+                            "${playlistsTotal} плейлистов",
+                            MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS
+                        ),
+                        buildBrowsableItem(
+                            CAT_SONGS,
+                            "Все треки",
+                            "${cachedSongs.size} треков",
+                            MediaMetadata.MEDIA_TYPE_MUSIC
+                        ),
+                        buildBrowsableItem(
+                            CAT_FOLDERS,
+                            "Папки",
+                            "${foldersTotal} папок",
+                            MediaMetadata.MEDIA_TYPE_FOLDER_MIXED
+                        ),
+                        buildBrowsableItem(
+                            CAT_ACCOUNTS,
+                            "Аккаунты",
+                            "${cachedAccounts.size + 1} источников",
+                            MediaMetadata.MEDIA_TYPE_FOLDER_MIXED
+                        )
+                    )
+                }
+
+                parentId == CAT_PLAYLISTS -> {
+                    val items = mutableListOf<MediaItem>()
+                    val yandexTracks = findAllKnownSongs().filter { it.streamingProvider == "yandex" }
+                    if (yandexTracks.isNotEmpty()) {
+                        items.add(
+                            buildBrowsableItem(
+                                PREFIX_PLAYLIST_YANDEX,
+                                "Яндекс: Мне нравится",
+                                "${yandexTracks.size} треков",
+                                MediaMetadata.MEDIA_TYPE_PLAYLIST
+                            )
+                        )
+                    }
+                    cachedPlaylists.forEach { pl ->
+                        items.add(
+                            buildBrowsableItem(
+                                PREFIX_PLAYLIST + pl.id,
+                                pl.name,
+                                "${pl.songIds.size} треков",
+                                MediaMetadata.MEDIA_TYPE_PLAYLIST
+                            )
+                        )
+                    }
+                    items
+                }
+
+                parentId == CAT_SONGS -> {
+                    lastAutoContextType = "songs"
+                    lastAutoContextId = null
+                    cachedSongs.map { buildPlayableSongItem(it) }
+                }
+
+                parentId == CAT_FOLDERS -> {
+                    cachedSongs
+                        .groupBy { it.folderName }
+                        .entries
+                        .sortedBy { it.key.lowercase() }
+                        .map { (folderName, list) ->
+                            buildBrowsableItem(
+                                PREFIX_FOLDER + folderName,
+                                folderName,
+                                "${list.size} треков",
+                                MediaMetadata.MEDIA_TYPE_FOLDER_MIXED
+                            )
+                        }
+                }
+
+                parentId == CAT_ACCOUNTS -> {
+                    val items = mutableListOf<MediaItem>()
+                    val localCount = cachedSongs.count { it.streamingProvider.isNullOrBlank() }
+                    items.add(
+                        buildBrowsableItem(
+                            PREFIX_ACCOUNT + ACCOUNT_LOCAL,
+                            "Локальные / USB",
+                            "${localCount} треков",
+                            MediaMetadata.MEDIA_TYPE_FOLDER_MIXED
+                        )
+                    )
+                    cachedAccounts.forEach { acc ->
+                        items.add(
+                            buildBrowsableItem(
+                                PREFIX_ACCOUNT + acc.id,
+                                acc.displayName,
+                                "${acc.tracks.size} треков",
+                                MediaMetadata.MEDIA_TYPE_FOLDER_MIXED
+                            )
+                        )
+                    }
+                    items
+                }
+
+                parentId == PREFIX_PLAYLIST_YANDEX -> {
+                    lastAutoContextType = "playlist"
+                    lastAutoContextId = "yandex_liked"
+                    findAllKnownSongs()
+                        .filter { it.streamingProvider == "yandex" }
+                        .map { buildPlayableSongItem(it) }
+                }
+
+                parentId.startsWith(PREFIX_PLAYLIST) -> {
+                    val plId = parentId.removePrefix(PREFIX_PLAYLIST)
+                    lastAutoContextType = "playlist"
+                    lastAutoContextId = plId
+                    val pl = cachedPlaylists.firstOrNull { it.id == plId }
+                    val byId = findAllKnownSongs().associateBy { it.id }
+                    pl?.songIds?.mapNotNull { byId[it] }?.map { buildPlayableSongItem(it) } ?: emptyList()
+                }
+
+                parentId.startsWith(PREFIX_FOLDER) -> {
+                    val folderName = parentId.removePrefix(PREFIX_FOLDER)
+                    lastAutoContextType = "folder"
+                    lastAutoContextId = folderName
+                    cachedSongs
+                        .filter { it.folderName == folderName }
+                        .map { buildPlayableSongItem(it) }
+                }
+
+                parentId.startsWith(PREFIX_ACCOUNT) -> {
+                    val accId = parentId.removePrefix(PREFIX_ACCOUNT)
+                    lastAutoContextType = "account"
+                    lastAutoContextId = accId
+                    if (accId == ACCOUNT_LOCAL) {
+                        cachedSongs
+                            .filter { it.streamingProvider.isNullOrBlank() }
+                            .map { buildPlayableSongItem(it) }
+                    } else {
+                        val acc = cachedAccounts.firstOrNull { it.id == accId }
+                        acc?.tracks?.map { buildPlayableSongItem(it) } ?: emptyList()
+                    }
+                }
+
+                else -> emptyList()
+            }
+
+            return Futures.immediateFuture(
+                LibraryResult.ofItemList(paginate(children, page, pageSize), params)
+            )
+        }
+
+        override fun onGetItem(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            mediaId: String
+        ): ListenableFuture<LibraryResult<MediaItem>> {
+            val sid = mediaId.removePrefix(PREFIX_SONG).toLongOrNull()
+            if (sid != null) {
+                val song = findAllKnownSongs().firstOrNull { it.id == sid }
+                if (song != null) {
+                    return Futures.immediateFuture(LibraryResult.ofItem(buildPlayableSongItem(song), null))
+                }
+            }
+            return Futures.immediateFuture(LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE))
+        }
+
+        override fun onSearch(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            query: String,
+            params: LibraryParams?
+        ): ListenableFuture<LibraryResult<Void>> {
+            val q = query.trim()
+            val count = if (q.isBlank()) {
+                0
+            } else {
+                findAllKnownSongs().count {
+                    it.title.contains(q, ignoreCase = true) ||
+                        it.artist.contains(q, ignoreCase = true) ||
+                        it.album.contains(q, ignoreCase = true)
+                }
+            }
+            session.notifySearchResultChanged(browser, query, count, params)
+            return Futures.immediateFuture(LibraryResult.ofVoid(params))
+        }
+
+        override fun onGetSearchResult(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            query: String,
+            page: Int,
+            pageSize: Int,
+            params: LibraryParams?
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+            val q = query.trim()
+            val matches = if (q.isBlank()) {
+                emptyList()
+            } else {
+                findAllKnownSongs()
+                    .filter {
+                        it.title.contains(q, ignoreCase = true) ||
+                            it.artist.contains(q, ignoreCase = true) ||
+                            it.album.contains(q, ignoreCase = true)
+                    }
+                    .map { buildPlayableSongItem(it) }
+            }
+            return Futures.immediateFuture(
+                LibraryResult.ofItemList(paginate(matches, page, pageSize), params)
+            )
+        }
+
+        override fun onAddMediaItems(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            mediaItems: MutableList<MediaItem>
+        ): ListenableFuture<MutableList<MediaItem>> {
+            val allById = findAllKnownSongs().associateBy { it.id }
+            val resolved = mediaItems.map { item ->
+                val sid = item.mediaId.removePrefix(PREFIX_SONG).toLongOrNull()
+                val song = sid?.let { allById[it] }
+                if (song != null) buildPlayableSongItem(song) else item
+            }.toMutableList()
+            return Futures.immediateFuture(resolved)
         }
 
         override fun onCustomCommand(

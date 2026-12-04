@@ -181,6 +181,11 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     finishAffinity()
                 }
             }
+            override fun onPlaySongFromAuto(songId: Long, contextType: String?, contextId: String?) {
+                runOnUiThread {
+                    viewModel.playFromAndroidAuto(songId, contextType, contextId)
+                }
+            }
         }
         MediaNotificationService.mediaCallbacks = sharedCallbacks
 
@@ -423,7 +428,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     onCheckForUpdate = { viewModel.checkForAppUpdate() },
                     onDownloadAndInstallUpdate = { viewModel.downloadAndInstallUpdate() },
                     onDismissUpdateDialog = { viewModel.dismissUpdateDialog() },
-                    onSaveDiagnosticLog = { viewModel.saveDiagnosticLogToDownload() }
+                    onSaveDiagnosticLog = { viewModel.saveDiagnosticLogToDownload() },
+                    onDownloadYandexTrack = { song -> viewModel.downloadSingleYandexTrack(song) }
                 )
             }
         }

@@ -116,17 +116,20 @@
             </intent-filter>
         </activity>
 
-        <!-- Медиа-служба для Android Auto, ГУ автомобиля, Bluetooth AVRCP и уведомлений Media3 -->
+        <!-- Медиа-служба для Android Auto (навигация по плейлистам, папкам, аккаунтам), ГУ автомобиля, Bluetooth AVRCP и уведомлений Media3 -->
         <service
             android:name=".service.MediaNotificationService"
             android:exported="true"
             android:foregroundServiceType="mediaPlayback">
             <intent-filter>
                 <action android:name="android.media.browse.MediaBrowserService" />
-                <action android:name="androidx.media3.session.MediaSessionService" />
                 <action android:name="androidx.media3.session.MediaLibraryService" />
+                <action android:name="androidx.media3.session.MediaSessionService" />
                 <action android:name="android.intent.action.MEDIA_BUTTON" />
             </intent-filter>
+            <meta-data
+                android:name="android.media.browse.SEARCH_SUPPORTED"
+                android:value="true" />
         </service>
 
         <!-- Приёмник аппаратных медиа-кнопок (кнопки на руле, Bluetooth-гарнитура, ГУ автомобиля) -->

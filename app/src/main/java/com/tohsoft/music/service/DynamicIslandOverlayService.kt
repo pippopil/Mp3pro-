@@ -9,20 +9,26 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
 import com.tohsoft.music.MainActivity
 
 /**
  * Плавающий визуальный островок в районе фронтальной камеры (Dynamic Camera Island).
  * Автоматически отображается поверх всех окон в районе селфи-камеры,
  * когда приложение свернуто и играет музыка.
- * Показывает анимированного танцующего лягушонка (🐸) и название трека.
+ * Показывает анимированного танцующего лягушонка (🐸), актуальное название трека и исполнителя,
+ * мгновенно обновляется при любой смене трека в свернутом режиме и замирает на паузе.
  * При клике на островок разворачивает приложение на передний план.
  */
 class DynamicIslandOverlayService : Service() {
@@ -30,6 +36,24 @@ class DynamicIslandOverlayService : Service() {
     private var windowManager: WindowManager? = null
     private var overlayLayout: View? = null
     private var frogAnimator: ObjectAnimator? = null
+    private var observedPlayer: Player? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private val playerListener = object : Player.Listener {
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            syncFromMediaMetadata(mediaItem?.mediaMetadata)
+        }
+
+        override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
+            syncFromMediaMetadata(mediaMetadata)
+        }
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            mainHandler.post {
+                updatePlaybackAnimation(isPlaying)
+            }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -46,12 +70,28 @@ class DynamicIslandOverlayService : Service() {
             return START_NOT_STICKY
         }
 
+        if (action == ACTION_UPDATE) {
+            if (!isShowing || overlayLayout == null) {
+                return START_NOT_STICKY
+            }
+            val title = intent.getStringExtra(EXTRA_TITLE)
+            val artist = intent.getStringExtra(EXTRA_ARTIST)
+            val isPlaying = intent.getBooleanExtra(EXTRA_IS_PLAYING, true)
+            if (!title.isNullOrBlank()) {
+                showOrUpdateOverlay(title, artist.orEmpty())
+            }
+            updatePlaybackAnimation(isPlaying)
+            return START_NOT_STICKY
+        }
+
         val title = intent?.getStringExtra(EXTRA_TITLE) ?: "MP3 Player Pro"
         val artist = intent?.getStringExtra(EXTRA_ARTIST) ?: ""
         val isPlaying = intent?.getBooleanExtra(EXTRA_IS_PLAYING, true) ?: true
 
         if (isPlaying) {
             showOrUpdateOverlay(title, artist)
+            attachPlayerObserver()
+            updatePlaybackAnimation(true)
         } else {
             removeOverlay()
         }
@@ -59,10 +99,55 @@ class DynamicIslandOverlayService : Service() {
         return START_NOT_STICKY
     }
 
+    private fun attachPlayerObserver() {
+        val player = MediaNotificationService.sharedExoPlayer ?: return
+        if (observedPlayer === player) return
+        detachPlayerObserver()
+        observedPlayer = player
+        try {
+            player.addListener(playerListener)
+            syncFromMediaMetadata(player.currentMediaItem?.mediaMetadata ?: player.mediaMetadata)
+        } catch (_: Exception) {}
+    }
+
+    private fun detachPlayerObserver() {
+        try {
+            observedPlayer?.removeListener(playerListener)
+        } catch (_: Exception) {}
+        observedPlayer = null
+    }
+
+    private fun syncFromMediaMetadata(meta: MediaMetadata?) {
+        if (meta == null) return
+        val title = meta.title?.toString()?.takeIf { it.isNotBlank() } ?: return
+        val artist = meta.artist?.toString().orEmpty()
+        mainHandler.post {
+            if (isShowing && overlayLayout != null) {
+                showOrUpdateOverlay(title, artist)
+            }
+        }
+    }
+
+    private fun updatePlaybackAnimation(isPlaying: Boolean) {
+        val anim = frogAnimator ?: return
+        try {
+            if (isPlaying) {
+                if (anim.isPaused) anim.resume() else if (!anim.isStarted) anim.start()
+            } else {
+                if (anim.isRunning && !anim.isPaused) anim.pause()
+            }
+        } catch (_: Exception) {}
+    }
+
     private fun showOrUpdateOverlay(title: String, artist: String) {
         if (overlayLayout != null) {
             val titleView = overlayLayout?.findViewWithTag<TextView>("island_title")
+            val artistView = overlayLayout?.findViewWithTag<TextView>("island_artist")
             titleView?.text = title
+            titleView?.isSelected = true
+            artistView?.text = if (artist.isNotBlank()) artist else "MP3 Player Pro"
+            overlayLayout?.requestLayout()
+            overlayLayout?.invalidate()
             return
         }
 
@@ -192,7 +277,7 @@ class DynamicIslandOverlayService : Service() {
         // Блок названия трека и исполнителя
         val textContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(dp(85f), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(96f), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 marginEnd = dp(6f)
             }
         }
@@ -204,12 +289,15 @@ class DynamicIslandOverlayService : Service() {
             textSize = 10.5f
             typeface = android.graphics.Typeface.DEFAULT_BOLD
             isSingleLine = true
-            ellipsize = android.text.TextUtils.TruncateAt.END
+            ellipsize = android.text.TextUtils.TruncateAt.MARQUEE
+            marqueeRepeatLimit = -1
+            isSelected = true
         }
         textContainer.addView(titleTv)
 
         val hintTv = TextView(this).apply {
             text = if (artist.isNotBlank()) artist else "MP3 Player Pro"
+            tag = "island_artist"
             setTextColor(Color.parseColor("#10B981"))
             textSize = 8.5f
             isSingleLine = true
@@ -228,13 +316,21 @@ class DynamicIslandOverlayService : Service() {
 
         rootLayout.addView(pillLayout)
         overlayLayout = rootLayout
+        isShowing = true
+        activeInstance = this
 
         try {
             windowManager?.addView(overlayLayout, params)
-        } catch (ignored: Exception) {}
+        } catch (ignored: Exception) {
+            isShowing = false
+            activeInstance = null
+        }
     }
 
     private fun removeOverlay() {
+        isShowing = false
+        activeInstance = null
+        detachPlayerObserver()
         frogAnimator?.cancel()
         frogAnimator = null
         overlayLayout?.let {
@@ -252,9 +348,43 @@ class DynamicIslandOverlayService : Service() {
 
     companion object {
         const val ACTION_SHOW = "com.tohsoft.music.SHOW_DYNAMIC_ISLAND"
+        const val ACTION_UPDATE = "com.tohsoft.music.UPDATE_DYNAMIC_ISLAND"
         const val ACTION_HIDE = "com.tohsoft.music.HIDE_DYNAMIC_ISLAND"
         const val EXTRA_TITLE = "extra_title"
         const val EXTRA_ARTIST = "extra_artist"
         const val EXTRA_IS_PLAYING = "extra_is_playing"
+
+        @Volatile
+        var isShowing: Boolean = false
+            private set
+
+        @Volatile
+        private var activeInstance: DynamicIslandOverlayService? = null
+
+        /**
+         * Мгновенно обновляет название и исполнителя на плавающем островке, если он сейчас показан в свернутом режиме.
+         */
+        fun updateIfShowing(context: Context, title: String, artist: String, isPlaying: Boolean) {
+            if (!isShowing) return
+            val inst = activeInstance
+            if (inst != null) {
+                inst.mainHandler.post {
+                    if (isShowing && inst.overlayLayout != null) {
+                        inst.showOrUpdateOverlay(title, artist)
+                        inst.updatePlaybackAnimation(isPlaying)
+                    }
+                }
+                return
+            }
+            try {
+                val intent = Intent(context, DynamicIslandOverlayService::class.java).apply {
+                    action = ACTION_UPDATE
+                    putExtra(EXTRA_TITLE, title)
+                    putExtra(EXTRA_ARTIST, artist)
+                    putExtra(EXTRA_IS_PLAYING, isPlaying)
+                }
+                context.startService(intent)
+            } catch (_: Exception) {}
+        }
     }
 }

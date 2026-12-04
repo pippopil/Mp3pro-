@@ -158,7 +158,8 @@ fun MainPlayerScreen(
     onCheckForUpdate: () -> Unit = {},
     onDownloadAndInstallUpdate: () -> Unit = {},
     onDismissUpdateDialog: () -> Unit = {},
-    onSaveDiagnosticLog: () -> Unit = {}
+    onSaveDiagnosticLog: () -> Unit = {},
+    onDownloadYandexTrack: (Song) -> Unit = {}
 ) {
     val bgBrush = Brush.verticalGradient(
         listOf(ColorDarkBgTop, ColorDarkBgMid, ColorDarkBgBottom)
@@ -222,6 +223,9 @@ fun MainPlayerScreen(
                             onSongMenuClick = onSongMenuClick,
                             onOpenYandexModal = onOpenYandexModal,
                             onAddToPlaylist = onOpenAddToPlaylist,
+                            downloadingSongIds = uiState.downloadingSongIds,
+                            downloadProgressBySongId = uiState.downloadProgressBySongId,
+                            onDownloadYandexTrack = onDownloadYandexTrack,
                             onShuffleAll = {
                                 onToggleShuffle()
                                 if (uiState.filteredSongs.isNotEmpty()) {
@@ -412,6 +416,7 @@ fun MainPlayerScreen(
                 onOpenEqualizer = { onOpenEqualizer(); onCloseSongMenu() },
                 onSearchCover = { onSearchCover(); onCloseSongMenu() },
                 onProperties = { onPropertiesClick(uiState.selectedSongForMenu); onCloseSongMenu() },
+                onDownloadTrack = { onDownloadYandexTrack(uiState.selectedSongForMenu); onCloseSongMenu() },
                 onDelete = onPromptDeleteSong
             )
         }
@@ -805,6 +810,9 @@ fun SongsTabContent(
     onSongMenuClick: (Song) -> Unit,
     onOpenYandexModal: () -> Unit,
     onAddToPlaylist: (Song) -> Unit = {},
+    downloadingSongIds: Set<Long> = emptySet(),
+    downloadProgressBySongId: Map<Long, Int> = emptyMap(),
+    onDownloadYandexTrack: (Song) -> Unit = {},
     onShuffleAll: () -> Unit
 ) {
     val genreChips = listOf("Все", "Drum & Bass", "Techno", "Rock", "Synthwave", "Trap", "Acoustic", "Lo-Fi", "Локальные")
@@ -1006,6 +1014,11 @@ fun SongsTabContent(
                         song = song,
                         isCurrent = isCurrent,
                         isPlaying = isCurrent && isPlaying,
+                        isDownloading = song.id in downloadingSongIds,
+                        downloadProgress = downloadProgressBySongId[song.id] ?: 0,
+                        onDownloadClick = if (song.contentUri.scheme.equals("yandex", ignoreCase = true)) {
+                            { onDownloadYandexTrack(song) }
+                        } else null,
                         onClick = { onSongClick(song) },
                         onMenuClick = { onSongMenuClick(song) }
                     )
@@ -1123,6 +1136,9 @@ fun SongListItem(
     song: Song,
     isCurrent: Boolean,
     isPlaying: Boolean,
+    isDownloading: Boolean = false,
+    downloadProgress: Int = 0,
+    onDownloadClick: (() -> Unit)? = null,
     onClick: () -> Unit,
     onMenuClick: () -> Unit
 ) {
@@ -1198,14 +1214,20 @@ fun SongListItem(
                     }
                 }
                 if (!song.streamingProvider.isNullOrBlank()) {
+                    val isDownloadedOffline = !song.contentUri.scheme.equals("yandex", ignoreCase = true) &&
+                        !song.contentUri.scheme.equals("vk", ignoreCase = true) &&
+                        !song.contentUri.scheme.equals("soundcloud", ignoreCase = true) &&
+                        !song.contentUri.scheme.equals("streamquery", ignoreCase = true) &&
+                        !song.contentUri.scheme.equals("http", ignoreCase = true) &&
+                        !song.contentUri.scheme.equals("https", ignoreCase = true)
                     Surface(
-                        color = Color(0x3338BDF8),
+                        color = if (isDownloadedOffline) Color(0x3310B981) else Color(0x3338BDF8),
                         shape = RoundedCornerShape(4.dp),
                         modifier = Modifier.padding(end = 6.dp)
                     ) {
                         Text(
-                            text = song.streamingProvider.uppercase(),
-                            color = Color(0xFF7DD3FC),
+                            text = if (isDownloadedOffline) "MP3 ✓" else song.streamingProvider.uppercase(),
+                            color = if (isDownloadedOffline) Color(0xFF34D399) else Color(0xFF7DD3FC),
                             fontSize = 8.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
@@ -1262,6 +1284,51 @@ fun SongListItem(
         if (isCurrent) {
             DancingFrogVisualizer(isPlaying = isPlaying)
             Spacer(Modifier.width(6.dp))
+        }
+
+        // Кнопка точечного скачивания выбранного трека Яндекс Музыки в MP3
+        if (onDownloadClick != null) {
+            if (isDownloading) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0x28FFCC00))
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        color = ColorYandexGold,
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "${downloadProgress}%",
+                        color = ColorYandexGold,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color(0x26FFCC00),
+                    border = BorderStroke(1.dp, Color(0x55FFCC00)),
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clickable { onDownloadClick() }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "⬇",
+                            color = ColorYandexGold,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.width(4.dp))
         }
 
         Text(
@@ -2392,7 +2459,7 @@ fun YandexSyncModal(
             Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = if (!downloadOffline) {
-                        "Загружает вашу медиатеку «Мне нравится» (и плейлисты) за пару секунд и воспроизводит треки 320 kbps с умным кэшем на трассе."
+                        "Загружает «Мне нравится» за пару секунд (320 kbps + умный кэш). Любой нужный трек можно скачать отдельно кнопкой ⬇ в списке, а при пропадании сети онлайн-треки проскакиваются автоматически."
                     } else {
                         "Скачивает все треки из «Мне нравится» в MP3 320 kbps в папку /Music/YandexMusic для прослушивания без интернета."
                     },
@@ -2606,8 +2673,10 @@ fun SongContextMenuModal(
     onOpenEqualizer: () -> Unit,
     onSearchCover: () -> Unit,
     onProperties: () -> Unit,
+    onDownloadTrack: () -> Unit = {},
     onDelete: (Song) -> Unit = {}
 ) {
+    val isOnlineYandex = song.contentUri.scheme.equals("yandex", ignoreCase = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = Color(0xFF10162A)
@@ -2619,6 +2688,13 @@ fun SongContextMenuModal(
                 .navigationBarsPadding()
         ) {
             MenuItem(icon = "▶", title = "Играть", onClick = onPlay)
+            if (isOnlineYandex) {
+                MenuItem(
+                    icon = "⬇",
+                    title = "Скачать этот трек в MP3 (офлайн)",
+                    onClick = onDownloadTrack
+                )
+            }
             MenuItem(icon = "🔍", title = "Найти HD обложку онлайн", onClick = onSearchCover)
             MenuItem(icon = "🎚", title = "Звуковые эффекты и эквалайзер", onClick = onOpenEqualizer)
             MenuItem(icon = "➕", title = "Добавить в очередь", onClick = onDismiss)
