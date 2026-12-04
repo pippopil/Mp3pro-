@@ -57,7 +57,7 @@ jobs:
           elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF#refs/tags/v}"
           else
-            VER="1.1.0"
+            VER="1.1.1"
           fi
           VER="${VER%-car}"
           IS_PRE="false"
@@ -126,7 +126,8 @@ jobs:
           KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          BUILD_TOOLS=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          BUILD_TOOLS=$(ls -d "$SDK_DIR/build-tools/"* | sort -V | tail -n 1)
           echo "Using build-tools: $BUILD_TOOLS"
           sign_and_verify() {
             local APK="$1"
@@ -139,6 +140,18 @@ jobs:
                 --ks-pass "env:KEY_STORE_PASSWORD" \
                 --ks-key-alias "$KEY_ALIAS" \
                 --key-pass "env:KEY_PASSWORD" \
+                --v1-signing-enabled true \
+                --v2-signing-enabled true \
+                --v3-signing-enabled false \
+                --v4-signing-enabled false \
+                --min-sdk-version 21 \
+                "$APK"
+            elif [ -f "./debug.keystore" ]; then
+              "$BUILD_TOOLS/apksigner" sign \
+                --ks "./debug.keystore" \
+                --ks-pass pass:android \
+                --ks-key-alias androiddebugkey \
+                --key-pass pass:android \
                 --v1-signing-enabled true \
                 --v2-signing-enabled true \
                 --v3-signing-enabled false \
