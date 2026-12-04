@@ -83,7 +83,8 @@
 
         <activity
             android:name=".MainActivity"
-            android:exported="true">
+            android:exported="true"
+            android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -108,11 +109,11 @@
                 <data android:mimeType="audio/*" />
             </intent-filter>
 
-            <!-- Системный эквалайзер: перехват вызова настроек эквалайзера из сторонних приложений и настроек системы -->
-            <intent-filter>
+            <!-- Системный эквалайзер: перехват вызова настроек эквалайзера из сторонних приложений (Я.Музыка, Я.Навигатор) и настроек системы -->
+            <intent-filter android:priority="999">
                 <action android:name="android.media.action.DISPLAY_AUDIO_EFFECT_CONTROL_PANEL" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.CATEGORY_PREFERENCE" />
+                <category android:name="android.intent.category.PREFERENCE" />
             </intent-filter>
         </activity>
 

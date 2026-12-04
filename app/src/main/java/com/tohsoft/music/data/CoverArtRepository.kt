@@ -282,8 +282,14 @@ class CoverArtRepository(private val context: Context) {
         }
 
         try {
-            val size = 512
-            val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val isCar = com.tohsoft.music.BuildConfig.IS_CAR_EDITION
+            val size = if (isCar) 256 else 512
+            val scale = size / 512f
+            val bitmap = Bitmap.createBitmap(
+                size,
+                size,
+                if (isCar) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
+            )
             val canvas = android.graphics.Canvas(bitmap)
 
             val palettes = listOf(
@@ -309,13 +315,13 @@ class CoverArtRepository(private val context: Context) {
             val circlePaint = android.graphics.Paint().apply {
                 isAntiAlias = true
                 style = android.graphics.Paint.Style.STROKE
-                strokeWidth = 3f
+                strokeWidth = 3f * scale
                 color = colors[2]
                 alpha = 80
             }
-            canvas.drawCircle(size / 2f, size / 2f, 180f, circlePaint)
-            canvas.drawCircle(size / 2f, size / 2f, 130f, circlePaint)
-            canvas.drawCircle(size / 2f, size / 2f, 80f, circlePaint)
+            canvas.drawCircle(size / 2f, size / 2f, 180f * scale, circlePaint)
+            canvas.drawCircle(size / 2f, size / 2f, 130f * scale, circlePaint)
+            canvas.drawCircle(size / 2f, size / 2f, 80f * scale, circlePaint)
 
             val centerPaint = android.graphics.Paint().apply {
                 isAntiAlias = true
@@ -323,35 +329,41 @@ class CoverArtRepository(private val context: Context) {
                 color = colors[2]
                 alpha = 200
             }
-            canvas.drawCircle(size / 2f, size / 2f, 55f, centerPaint)
+            canvas.drawCircle(size / 2f, size / 2f, 55f * scale, centerPaint)
 
             val textPaint = android.graphics.Paint().apply {
                 isAntiAlias = true
                 color = android.graphics.Color.WHITE
-                textSize = 44f
+                textSize = 44f * scale
                 typeface = android.graphics.Typeface.DEFAULT_BOLD
                 textAlign = android.graphics.Paint.Align.CENTER
-                setShadowLayer(8f, 0f, 4f, 0xFF000000.toInt())
+                setShadowLayer(8f * scale, 0f, 4f * scale, 0xFF000000.toInt())
             }
-            val initials = ((artist.firstOrNull()?.toString() ?: "M") + 
+            val initials = ((artist.firstOrNull()?.toString() ?: "M") +
                             (title.firstOrNull()?.toString() ?: "P")).uppercase()
-            canvas.drawText(initials, size / 2f, (size / 2f) + 16f, textPaint)
+            canvas.drawText(initials, size / 2f, (size / 2f) + 16f * scale, textPaint)
 
             val subPaint = android.graphics.Paint().apply {
                 isAntiAlias = true
                 color = android.graphics.Color.WHITE
-                textSize = 22f
+                textSize = 22f * scale
                 typeface = android.graphics.Typeface.DEFAULT_BOLD
                 textAlign = android.graphics.Paint.Align.CENTER
                 alpha = 230
             }
             val cleanTitle = if (title.length > 22) title.take(20) + "..." else title
-            canvas.drawText(cleanTitle, size / 2f, size - 45f, subPaint)
+            canvas.drawText(cleanTitle, size / 2f, size - 45f * scale, subPaint)
 
             FileOutputStream(file).use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
+                bitmap.compress(Bitmap.CompressFormat.JPEG, if (isCar) 74 else 88, out)
             }
             bitmap.recycle()
+            val maxCoversBytes = if (isCar) {
+                com.tohsoft.music.audio.StreamCacheManager.CAR_COVERS_CACHE_MAX_BYTES
+            } else {
+                com.tohsoft.music.audio.StreamCacheManager.STANDARD_COVERS_CACHE_MAX_BYTES
+            }
+            com.tohsoft.music.audio.StreamCacheManager.trimDirectoryLru(cacheDirectory, maxCoversBytes)
             return Uri.fromFile(file)
         } catch (e: Exception) {
             e.printStackTrace()
@@ -371,6 +383,12 @@ class CoverArtRepository(private val context: Context) {
                 if (!response.isSuccessful) return@withContext null
                 val bytes = response.body?.bytes() ?: return@withContext null
                 FileOutputStream(file).use { it.write(bytes) }
+                val maxCoversBytes = if (com.tohsoft.music.BuildConfig.IS_CAR_EDITION) {
+                    com.tohsoft.music.audio.StreamCacheManager.CAR_COVERS_CACHE_MAX_BYTES
+                } else {
+                    com.tohsoft.music.audio.StreamCacheManager.STANDARD_COVERS_CACHE_MAX_BYTES
+                }
+                com.tohsoft.music.audio.StreamCacheManager.trimDirectoryLru(cacheDirectory, maxCoversBytes)
                 Uri.fromFile(file)
             }
         } catch (e: Exception) {

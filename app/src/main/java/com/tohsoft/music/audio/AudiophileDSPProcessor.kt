@@ -95,6 +95,35 @@ class AudiophileDSPProcessor : BaseAudioProcessor() {
         }
 
         /**
+         * Расчёт коэффициентов High-Shelf (полка 7.5 кГц для регулятора «Выс.»).
+         */
+        fun computeHighShelfBiquad(
+            sampleRate: Double,
+            cutoffHz: Double,
+            gainDb: Double,
+            slope: Double = 0.8
+        ): BiquadCoeffs {
+            if (kotlin.math.abs(gainDb) < 0.01 || sampleRate <= 0.0 || cutoffHz >= sampleRate * 0.45) {
+                return BiquadCoeffs(1.0, 0.0, 0.0, 0.0, 0.0)
+            }
+            val a = 10.0.pow(gainDb / 40.0)
+            val omega = 2.0 * PI * cutoffHz / sampleRate
+            val sn = sin(omega)
+            val cs = cos(omega)
+            val alpha = (sn / 2.0) * sqrt((a + 1.0 / a) * (1.0 / slope - 1.0) + 2.0)
+            val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
+
+            val b0 = a * ((a + 1.0) + (a - 1.0) * cs + twoSqrtAAlpha)
+            val b1 = -2.0 * a * ((a - 1.0) + (a + 1.0) * cs)
+            val b2 = a * ((a + 1.0) + (a - 1.0) * cs - twoSqrtAAlpha)
+            val a0 = (a + 1.0) - (a - 1.0) * cs + twoSqrtAAlpha
+            val a1 = 2.0 * ((a - 1.0) - (a + 1.0) * cs)
+            val a2 = (a + 1.0) - (a - 1.0) * cs - twoSqrtAAlpha
+
+            return BiquadCoeffs(b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0)
+        }
+
+        /**
          * Мягкий лимитер: линейный до 0.95, плавное насыщение tanh выше 0.95 без hard clipping.
          */
         fun softLimit(sample: Float): Float {
@@ -112,19 +141,21 @@ class AudiophileDSPProcessor : BaseAudioProcessor() {
     @Volatile private var crossfeedEnabled: Boolean = false
     @Volatile private var preampLinear: Float = 1.0f
     @Volatile private var bassShelfGainDb: Double = 0.0
+    @Volatile private var trebleShelfGainDb: Double = 0.0
     private val bandGainsDb = DoubleArray(10) { 0.0 }
 
     @Volatile private var sampleRateHz: Double = 44100.0
     @Volatile private var channels: Int = 2
     @Volatile private var coeffsDirty: Boolean = true
 
-    // Коэффициенты 10 полос + 1 bass shelf
+    // Коэффициенты 10 полос + 1 bass shelf + 1 treble shelf
     private val eqCoeffs = Array(10) { BiquadCoeffs(1.0, 0.0, 0.0, 0.0, 0.0) }
     private var bassCoeffs = BiquadCoeffs(1.0, 0.0, 0.0, 0.0, 0.0)
+    private var trebleCoeffs = BiquadCoeffs(1.0, 0.0, 0.0, 0.0, 0.0)
 
     // Независимое состояние фильтров Direct Form II Transposed для каждого канала (до 8 каналов)
-    private val z1 = Array(11) { DoubleArray(8) }
-    private val z2 = Array(11) { DoubleArray(8) }
+    private val z1 = Array(12) { DoubleArray(8) }
+    private val z2 = Array(12) { DoubleArray(8) }
 
     // Кольцевой буфер задержки ~0.3 мс для BS2B Crossfeed
     private var crossfeedDelaySamples = 14
@@ -165,8 +196,19 @@ class AudiophileDSPProcessor : BaseAudioProcessor() {
 
     fun setBassShelfFromPercent(percent: Int) {
         val clamped = percent.coerceIn(0, 100)
-        // Плавная полка до +6 dB на 100 Гц
-        bassShelfGainDb = (clamped / 100.0) * 6.0
+        // Насыщенная басовая полка до +10.5 dB на 110 Гц для ощутимого глубокого НЧ-панча
+        bassShelfGainDb = (clamped / 100.0) * 10.5
+        coeffsDirty = true
+    }
+
+    fun setTrebleShelfFromPercent(percent: Int) {
+        val clamped = percent.coerceIn(0, 100)
+        // 30% = 0 dB (нейтрально), 0% = -3.6 dB, 100% = +7.0 dB на 7.5 кГц
+        trebleShelfGainDb = if (clamped >= 30) {
+            ((clamped - 30) / 70.0) * 7.0
+        } else {
+            ((clamped - 30) / 30.0) * 3.6
+        }
         coeffsDirty = true
     }
 
@@ -176,7 +218,8 @@ class AudiophileDSPProcessor : BaseAudioProcessor() {
         for (i in 0..9) {
             eqCoeffs[i] = computePeakingBiquad(sr, CENTER_FREQUENCIES_HZ[i], bandGainsDb[i], 1.41)
         }
-        bassCoeffs = computeLowShelfBiquad(sr, 100.0, bassShelfGainDb, 0.85)
+        bassCoeffs = computeLowShelfBiquad(sr, 110.0, bassShelfGainDb, 0.78)
+        trebleCoeffs = computeHighShelfBiquad(sr, 7500.0, trebleShelfGainDb, 0.80)
         coeffsDirty = false
     }
 
@@ -301,12 +344,20 @@ class AudiophileDSPProcessor : BaseAudioProcessor() {
             z2[band][ch] = c.b2 * x - c.a2 * y
             x = y
         }
-        // Bass Shelf (100 Hz)
+        // Bass Shelf (110 Hz)
         val bc = bassCoeffs
         if (!(bc.b0 == 1.0 && bc.b1 == 0.0 && bc.b2 == 0.0 && bc.a1 == 0.0 && bc.a2 == 0.0)) {
             val y = bc.b0 * x + z1[10][ch]
             z1[10][ch] = bc.b1 * x - bc.a1 * y + z2[10][ch]
             z2[10][ch] = bc.b2 * x - bc.a2 * y
+            x = y
+        }
+        // Treble Shelf (7.5 kHz)
+        val tc = trebleCoeffs
+        if (!(tc.b0 == 1.0 && tc.b1 == 0.0 && tc.b2 == 0.0 && tc.a1 == 0.0 && tc.a2 == 0.0)) {
+            val y = tc.b0 * x + z1[11][ch]
+            z1[11][ch] = tc.b1 * x - tc.a1 * y + z2[11][ch]
+            z2[11][ch] = tc.b2 * x - tc.a2 * y
             x = y
         }
         return x.toFloat()

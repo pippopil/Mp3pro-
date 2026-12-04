@@ -9,8 +9,8 @@ import com.tohsoft.music.service.GlobalEqualizerService
 
 /**
  * Приёмник широковещательных намерений AudioEffect.
- * Автоматически срабатывает, когда на телефоне запускается любой сторонний плеер:
- * Яндекс Музыка, Spotify, VK Музыка, YouTube Music, Deezer и т.д.
+ * Автоматически срабатывает, когда запускается сторонний плеер:
+ * Яндекс Музыка, Яндекс Навигатор, Spotify, VK Музыка, YouTube Music, Deezer и т.д.
  */
 class AudioSessionReceiver : BroadcastReceiver() {
 
@@ -18,8 +18,16 @@ class AudioSessionReceiver : BroadcastReceiver() {
         val action = intent.action ?: return
         val audioSessionId = intent.getIntExtra(AudioEffect.EXTRA_AUDIO_SESSION, 0)
         val packageName = intent.getStringExtra(AudioEffect.EXTRA_PACKAGE_NAME) ?: "Сторонний плеер"
-        // Игнорируем собственные широковещательные события, чтобы не запускать вторую foreground-службу поверх MediaNotificationService
+        // Игнорируем собственные широковещательные события
         if (packageName == context.packageName) return
+
+        // Если глобальный EQ отключён пользователем — не поднимаем службу
+        if (!GlobalEqualizerService.isGlobalEqEnabledInPrefs(context)) return
+
+        // Не запускаем службу с нуля ради события закрытия сессии (избегаем FGS-исключений на Android 8+)
+        if (action == AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION && !GlobalEqualizerService.isServiceRunning) {
+            return
+        }
 
         val serviceIntent = Intent(context, GlobalEqualizerService::class.java).apply {
             putExtra(GlobalEqualizerService.EXTRA_PACKAGE_NAME, packageName)
@@ -31,6 +39,7 @@ class AudioSessionReceiver : BroadcastReceiver() {
                 AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION -> {
                     this.action = GlobalEqualizerService.ACTION_DETACH_SESSION
                 }
+                else -> return
             }
         }
 

@@ -23,10 +23,12 @@ import android.os.Bundle
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
+import android.media.audiofx.AudioEffect
 import android.view.KeyEvent
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -137,6 +139,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
         viewModel = ViewModelProvider(this)[MusicPlayerViewModel::class.java]
         setupCarMediaSession()
+        handleIncomingIntent(intent)
 
         if (!BuildConfig.IS_CAR_EDITION) {
             sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
@@ -210,6 +213,12 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 val uiState by viewModel.uiState.collectAsState()
 
+                BackHandler(enabled = true) {
+                    if (!viewModel.handleBackNavigation()) {
+                        navigateToCarHome()
+                    }
+                }
+
                 LaunchedEffect(uiState.pendingInstallApkPath) {
                     val apkPath = uiState.pendingInstallApkPath ?: return@LaunchedEffect
                     val file = File(apkPath)
@@ -234,6 +243,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     onSelectFolder = { folder -> viewModel.selectFolder(folder) },
                     onPlayFolder = { folder -> viewModel.playFolder(folder) },
                     onOpenCreatePlaylist = { viewModel.openCreatePlaylistDialog(true) },
+                    onOpenCreatePlaylistWithSong = { song -> viewModel.openCreatePlaylistDialog(true, song) },
                     onCloseCreatePlaylist = { viewModel.openCreatePlaylistDialog(false) },
                     onCreatePlaylist = { name, icon, color -> viewModel.createPlaylist(name, icon, color) },
                     onOpenAddToPlaylist = { song -> viewModel.openAddToPlaylistDialog(song) },
@@ -429,7 +439,14 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     onDownloadAndInstallUpdate = { viewModel.downloadAndInstallUpdate() },
                     onDismissUpdateDialog = { viewModel.dismissUpdateDialog() },
                     onSaveDiagnosticLog = { viewModel.saveDiagnosticLogToDownload() },
-                    onDownloadYandexTrack = { song -> viewModel.downloadSingleYandexTrack(song) }
+                    onDownloadYandexTrack = { song -> viewModel.downloadSingleYandexTrack(song) },
+                    onToggleGlobalEqForExternal = { enabled -> viewModel.toggleGlobalEqForExternal(enabled) },
+                    onNavigateBack = {
+                        if (!viewModel.handleBackNavigation()) {
+                            navigateToCarHome()
+                        }
+                    },
+                    onNavigateHome = { navigateToCarHome() }
                 )
             }
         }
@@ -799,8 +816,31 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent.action == "android.media.action.DISPLAY_AUDIO_EFFECT_CONTROL_PANEL") {
-            viewModel.openEqualizer()
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        if (intent.action == AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL ||
+            intent.action == "android.media.action.DISPLAY_AUDIO_EFFECT_CONTROL_PANEL"
+        ) {
+            val sessionId = intent.getIntExtra(AudioEffect.EXTRA_AUDIO_SESSION, 0)
+            val callerPackage = intent.getStringExtra(AudioEffect.EXTRA_PACKAGE_NAME)
+                ?: callingPackage
+            viewModel.openEqualizerForExternalSession(sessionId, callerPackage)
+            setResult(RESULT_OK)
+        }
+    }
+
+    private fun navigateToCarHome() {
+        try {
+            val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_HOME)
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            }
+            startActivity(homeIntent)
+        } catch (_: Exception) {
+            moveTaskToBack(true)
         }
     }
 }

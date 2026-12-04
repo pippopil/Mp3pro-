@@ -40,7 +40,9 @@ import com.tohsoft.music.data.streaming.StreamingProvider
 import com.tohsoft.music.data.update.AppUpdateInfo
 import com.tohsoft.music.data.update.AppUpdateManager
 import com.tohsoft.music.data.yandex.YandexMusicRepository
+import com.tohsoft.music.BuildConfig
 import com.tohsoft.music.service.DynamicIslandOverlayService
+import com.tohsoft.music.service.GlobalEqualizerService
 import com.tohsoft.music.service.MediaNotificationService
 import com.tohsoft.music.ui.components.CoverStyle
 import com.tohsoft.music.util.CrashLogger
@@ -85,6 +87,7 @@ data class PlayerUiState(
     val isCreatePlaylistOpen: Boolean = false,
     val isAddToPlaylistOpen: Boolean = false,
     val songToAddToPlaylist: Song? = null,
+    val pendingSongForNewPlaylist: Song? = null,
     val isFullPlayerOpen: Boolean = false,
     val currentTheme: String = "cosmic",
     val isSongMenuOpen: Boolean = false,
@@ -126,6 +129,9 @@ data class PlayerUiState(
     val loudnessGain: Int = 0,
     val reverbPreset: Short = 0,
     val audioSessionId: Int = 0,
+    val isGlobalEqForExternalEnabled: Boolean = BuildConfig.IS_CAR_EDITION,
+    val globalEqServiceRunning: Boolean = false,
+    val globalEqStatusText: String = "Глобальный микс (Session 0)",
     // Visual Cover Art & Online Integration State
     val coverStyle: CoverStyle = CoverStyle.VINYL_RECORD,
     val isYandexModalOpen: Boolean = false,
@@ -159,9 +165,11 @@ data class PlayerUiState(
     val activeAccountId: String? = null,
     // Car Navigator Audio Focus ("duck" = приглушать, "pause" = ставить на паузу с автопродолжением)
     val navAudioFocusMode: String = "duck",
-    // Smart Disk Cache for Streaming (1–2 GB LRU SimpleCache)
+    // Smart Disk Cache for Streaming (Car: 16–128 MB anti-brick, Standard: 512–2048 MB)
     val streamCacheLimitMb: Int = StreamCacheManager.DEFAULT_LIMIT_MB,
     val streamCacheUsedMb: Int = 0,
+    val totalCacheUsedMb: Int = 0,
+    val availableStorageMb: Long = -1L,
     // In-App Update via GitHub Releases
     val isCheckingUpdate: Boolean = false,
     val availableUpdate: AppUpdateInfo? = null,
@@ -312,12 +320,20 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     private val streamLoadControl: DefaultLoadControl = DefaultLoadControl.Builder()
         .setBufferDurationsMs(
-            30_000,  // minBufferMs — 30 секунд запаса
-            120_000, // maxBufferMs — до 2 минут предбуферизации на трассе
-            1_500,   // bufferForPlaybackMs — быстрый старт
-            3_000    // bufferForPlaybackAfterRebufferMs
+            if (BuildConfig.IS_CAR_EDITION) 15_000 else 30_000,
+            if (BuildConfig.IS_CAR_EDITION) 45_000 else 120_000,
+            1_500,
+            3_000
         )
-        .setPrioritizeTimeOverSizeThresholds(true)
+        .apply {
+            if (BuildConfig.IS_CAR_EDITION) {
+                // Ограничиваем буфер в RAM до 4 МБ на автомобильных ГУ с малым объёмом памяти
+                setTargetBufferBytes(4 * 1024 * 1024)
+                setPrioritizeTimeOverSizeThresholds(false)
+            } else {
+                setPrioritizeTimeOverSizeThresholds(true)
+            }
+        }
         .build()
 
     private val exoPlayer: ExoPlayer = ExoPlayer.Builder(application, renderersFactory)
@@ -361,9 +377,32 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         MediaNotificationService.attachPlayer(exoPlayer)
         loadSongs()
         try {
-            equalizerManager = EqualizerManager(exoPlayer.audioSessionId)
+            equalizerManager = EqualizerManager(exoPlayer.audioSessionId, manageGlobalSessionZero = false)
+            applyCurrentEqStateToProcessors(persistAndSyncGlobal = false)
         } catch (e: Exception) {
             e.printStackTrace()
+        }
+        observeGlobalEqualizerStatus()
+        if (_uiState.value.isGlobalEqForExternalEnabled && _uiState.value.isEqEnabled) {
+            GlobalEqualizerService.startOrSync(getApplication())
+        }
+    }
+
+    private fun observeGlobalEqualizerStatus() {
+        viewModelScope.launch {
+            GlobalEqualizerService.statusFlow.collect { status ->
+                val text = when {
+                    !status.isServiceRunning -> "Выключен (только встроенный плеер)"
+                    status.isGlobalMixActive -> "Активен: ${status.attachedPackage} (Сессия #${status.attachedSessionId})"
+                    else -> "В ожидании (играет встроенный DSP)"
+                }
+                _uiState.update {
+                    it.copy(
+                        globalEqServiceRunning = status.isServiceRunning,
+                        globalEqStatusText = text
+                    )
+                }
+            }
         }
     }
 
@@ -481,6 +520,24 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val savedNavFocus = prefs.getString("navAudioFocusMode", "duck")
             ?.takeIf { it == "duck" || it == "pause" } ?: "duck"
         val savedCacheLimit = StreamCacheManager.getLimitMb(getApplication())
+        val savedGlobalEq = GlobalEqualizerService.isGlobalEqEnabledInPrefs(getApplication())
+
+        val savedEqEnabled = prefs.getBoolean(GlobalEqualizerService.KEY_EQ_ENABLED, true)
+        val savedEqPreset = prefs.getString(GlobalEqualizerService.KEY_EQ_PRESET, null)
+            ?: if (BuildConfig.IS_CAR_EDITION) "Car Audio Punch (Для авто)" else "Harman Target 2024"
+        val defaultPresetObj = EqualizerManager.PRESETS.firstOrNull { it.name == savedEqPreset }
+        val savedBands = prefs.getString(GlobalEqualizerService.KEY_EQ_BANDS, null)
+            ?.split(",")
+            ?.mapNotNull { it.trim().toIntOrNull() }
+            ?.takeIf { it.size == 10 }
+            ?: defaultPresetObj?.bands
+            ?: listOf(0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        val savedBass = prefs.getInt(GlobalEqualizerService.KEY_EQ_BASS, defaultPresetObj?.bassBoost ?: 35)
+        val savedTreble = prefs.getInt(GlobalEqualizerService.KEY_EQ_TREBLE, defaultPresetObj?.treble ?: 35)
+        val savedVirt = prefs.getInt(GlobalEqualizerService.KEY_EQ_VIRTUALIZER, defaultPresetObj?.virtualizer ?: 15)
+        val savedLoudness = prefs.getInt(GlobalEqualizerService.KEY_EQ_LOUDNESS, 0)
+        val savedReverb = prefs.getInt(GlobalEqualizerService.KEY_EQ_REVERB, defaultPresetObj?.reverb?.toInt() ?: 0).toShort()
+        val savedPreamp = prefs.getFloat(GlobalEqualizerService.KEY_EQ_PREAMP, defaultPresetObj?.preampDb ?: 0.0f)
 
         _uiState.update {
             it.copy(
@@ -495,15 +552,38 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 blacklistedFolders = savedBlacklist,
                 visibleTabs = savedTabs,
                 navAudioFocusMode = savedNavFocus,
-                streamCacheLimitMb = savedCacheLimit
+                streamCacheLimitMb = savedCacheLimit,
+                isGlobalEqForExternalEnabled = savedGlobalEq,
+                isEqEnabled = savedEqEnabled,
+                activeEqPreset = savedEqPreset,
+                eqBands = savedBands,
+                bassBoost = savedBass,
+                trebleLevel = savedTreble,
+                virtualizer = savedVirt,
+                loudnessGain = savedLoudness,
+                reverbPreset = savedReverb,
+                eqPreampDb = savedPreamp
             )
         }
+        GlobalEqualizerService.saveEqSettingsToPrefs(
+            context = getApplication(),
+            enabled = savedEqEnabled,
+            preset = savedEqPreset,
+            bands = savedBands,
+            bassBoost = savedBass,
+            treble = savedTreble,
+            virtualizer = savedVirt,
+            loudnessMb = savedLoudness,
+            reverb = savedReverb,
+            preampDb = savedPreamp
+        )
     }
 
     private fun setupPlayerListener() {
         exoPlayer.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 _uiState.update { it.copy(isPlaying = isPlaying) }
+                GlobalEqualizerService.notifyInternalPlaybackState(getApplication(), isPlaying)
                 _uiState.value.currentSong?.let { cur ->
                     DynamicIslandOverlayService.updateIfShowing(
                         getApplication(),
@@ -579,12 +659,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             lastBoundSessionId = sessionId
             val context = getApplication<Application>()
             equalizerManager?.registerAudioSessionId(sessionId, context)
-
-            equalizerManager?.applyPreset(_uiState.value.activeEqPreset)
-            equalizerManager?.setBassBoostStrength(_uiState.value.bassBoost)
-            equalizerManager?.setVirtualizerStrength(_uiState.value.virtualizer)
-            equalizerManager?.setLoudnessGain(_uiState.value.loudnessGain)
-            equalizerManager?.setEnabled(_uiState.value.isEqEnabled)
+            applyCurrentEqStateToProcessors(persistAndSyncGlobal = false)
 
             try {
                 val intent = Intent(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION).apply {
@@ -1403,67 +1478,214 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         _uiState.update { it.copy(isEqualizerOpen = true) }
     }
 
+    /**
+     * Вызывается из MainActivity при запуске системной панели эквалайзера из сторонних приложений
+     * (например, Яндекс Музыка внутри Яндекс Навигатора на ГУ).
+     */
+    fun openEqualizerForExternalSession(externalSessionId: Int, packageName: String?) {
+        GlobalEqualizerService.setGlobalEqEnabledInPrefs(getApplication(), true)
+        _uiState.update {
+            it.copy(
+                isEqualizerOpen = true,
+                isEqEnabled = true,
+                isGlobalEqForExternalEnabled = true
+            )
+        }
+        applyCurrentEqStateToProcessors(persistAndSyncGlobal = true)
+        GlobalEqualizerService.startOrSync(
+            context = getApplication(),
+            externalSessionId = externalSessionId,
+            packageName = packageName
+        )
+        GlobalEqualizerService.notifyInternalPlaybackState(getApplication(), exoPlayer.isPlaying)
+    }
+
+    fun toggleGlobalEqForExternal(enabled: Boolean) {
+        GlobalEqualizerService.setGlobalEqEnabledInPrefs(getApplication(), enabled)
+        _uiState.update {
+            it.copy(
+                isGlobalEqForExternalEnabled = enabled,
+                statusToastMessage = if (enabled) {
+                    "🎛️ Системный эквалайзер включён (Я.Навигатор / Я.Музыка / Session 0)"
+                } else {
+                    "Системный эквалайзер для сторонних приложений отключён"
+                }
+            )
+        }
+        if (enabled) {
+            applyCurrentEqStateToProcessors(persistAndSyncGlobal = true)
+            GlobalEqualizerService.startOrSync(getApplication())
+            GlobalEqualizerService.notifyInternalPlaybackState(getApplication(), exoPlayer.isPlaying)
+        } else {
+            GlobalEqualizerService.stop(getApplication())
+        }
+    }
+
+    /**
+     * Иерархический шаг назад для ГУ без системной панели навигации.
+     * Возвращает true, если закрыт диалог/оверлей/подвкладка/вкладка внутри приложения;
+     * возвращает false, если пользователь уже на корневом экране «Песни» (можно свернуть на главный экран ГУ).
+     */
+    fun handleBackNavigation(): Boolean {
+        val st = _uiState.value
+        return when {
+            st.isSongMenuOpen -> { closeSongMenu(); true }
+            st.isAddToPlaylistOpen -> { closeAddToPlaylistDialog(); true }
+            st.isCreatePlaylistOpen -> { openCreatePlaylistDialog(false); true }
+            st.isPropertiesDialogOpen -> { openPropertiesDialog(false); true }
+            st.isDeleteDialogOpen -> { dismissDeleteDialog(); true }
+            st.isSleepTimerDialogOpen -> { openSleepTimerDialog(false); true }
+            st.isHideTabsDialogOpen -> { openHideTabsDialog(false); true }
+            st.isThemePickerOpen -> { openThemePicker(false); true }
+            st.isWallpaperPickerOpen -> { openWallpaperPicker(false); true }
+            st.isBlacklistFoldersDialogOpen -> { openBlacklistFoldersDialog(false); true }
+            st.isLanguageDialogOpen -> { openLanguageDialog(false); true }
+            st.isSmartShareDialogOpen -> { openSmartShareDialog(false); true }
+            st.isYandexModalOpen -> { openYandexModal(false); true }
+            st.isOnlineSearchOpen -> { openOnlineSearch(false); true }
+            st.isStorageScannerOpen -> { openStorageScanner(false); true }
+            st.isAccountsModalOpen -> { openAccountsModal(false); true }
+            st.availableUpdate != null && !st.isDownloadingUpdate -> { dismissUpdateDialog(); true }
+            st.isEqualizerOpen -> { closeEqualizer(); true }
+            st.isFullPlayerOpen -> { closeFullPlayer(); true }
+            st.activeTab == 1 && st.selectedFolder != null -> { selectFolder(null); true }
+            st.activeTab == 2 && st.selectedPlaylistId != null -> { selectPlaylist(null); true }
+            st.activeTab != 0 -> { setTab(0); true }
+            st.searchQuery.isNotBlank() -> { onSearchQueryChanged(""); true }
+            st.activeGenreFilter != "Все" -> { setGenreFilter("Все"); true }
+            st.activeTagFilter.isNotBlank() -> { setTagFilter(""); true }
+            else -> false
+        }
+    }
+
     fun closeEqualizer() {
         _uiState.update { it.copy(isEqualizerOpen = false) }
     }
 
+    private fun applyCurrentEqStateToProcessors(persistAndSyncGlobal: Boolean = true) {
+        val st = _uiState.value
+        audiophileDspProcessor.setEnabled(st.isEqEnabled)
+        audiophileDspProcessor.setLimiterEnabled(st.isLimiterEnabled)
+        audiophileDspProcessor.setPreampDb(st.eqPreampDb)
+        audiophileDspProcessor.setAllBandsDb(st.eqBands)
+        audiophileDspProcessor.setBassShelfFromPercent(st.bassBoost)
+        audiophileDspProcessor.setTrebleShelfFromPercent(st.trebleLevel)
+        audiophileDspProcessor.setCrossfeedEnabled(st.virtualizer >= 25)
+
+        equalizerManager?.applyFullState(
+            enabled = st.isEqEnabled,
+            bands = st.eqBands,
+            bassBoostPercent = st.bassBoost,
+            treblePercent = st.trebleLevel,
+            virtualizerPercent = st.virtualizer,
+            loudnessMb = st.loudnessGain,
+            reverbPreset = st.reverbPreset,
+            preamp = st.eqPreampDb
+        )
+
+        if (persistAndSyncGlobal) {
+            GlobalEqualizerService.saveEqSettingsToPrefs(
+                context = getApplication(),
+                enabled = st.isEqEnabled,
+                preset = st.activeEqPreset,
+                bands = st.eqBands,
+                bassBoost = st.bassBoost,
+                treble = st.trebleLevel,
+                virtualizer = st.virtualizer,
+                loudnessMb = st.loudnessGain,
+                reverb = st.reverbPreset,
+                preampDb = st.eqPreampDb
+            )
+            GlobalEqualizerService.syncIfRunning(getApplication())
+        }
+    }
+
     fun toggleEqEnabled(enabled: Boolean) {
-        equalizerManager?.setEnabled(enabled)
-        audiophileDspProcessor.setEnabled(enabled)
         _uiState.update { it.copy(isEqEnabled = enabled) }
+        applyCurrentEqStateToProcessors(persistAndSyncGlobal = true)
     }
 
     fun applyEqPreset(presetName: String) {
-        val applied = equalizerManager?.applyPreset(presetName)
-        val bands = equalizerManager?.getAllBandLevels() ?: _uiState.value.eqBands
-        audiophileDspProcessor.setAllBandsDb(bands)
-        if (applied != null) {
-            audiophileDspProcessor.setPreampDb(applied.preampDb)
-            audiophileDspProcessor.setBassShelfFromPercent(applied.bassBoost)
-            audiophileDspProcessor.setCrossfeedEnabled(applied.virtualizer >= 25)
+        val preset = EqualizerManager.PRESETS.firstOrNull { it.name == presetName }
+        if (preset == null) {
+            val applied = equalizerManager?.applyPreset(presetName)
+            val bands = equalizerManager?.getAllBandLevels() ?: _uiState.value.eqBands
+            _uiState.update {
+                it.copy(
+                    activeEqPreset = presetName,
+                    eqBands = bands,
+                    bassBoost = applied?.bassBoost ?: it.bassBoost,
+                    trebleLevel = applied?.treble ?: it.trebleLevel,
+                    eqPreampDb = applied?.preampDb ?: it.eqPreampDb,
+                    virtualizer = applied?.virtualizer ?: it.virtualizer,
+                    reverbPreset = applied?.reverb ?: it.reverbPreset
+                )
+            }
+            applyCurrentEqStateToProcessors(persistAndSyncGlobal = true)
+            return
         }
-        _uiState.update { it.copy(activeEqPreset = presetName, eqBands = bands) }
+
+        // Обновляем ВСЕ параметры пресета в UI и DSP/аппаратном EQ (включая НЧ/Bass, Выс./Treble, Preamp, Virtualizer, Reverb!)
+        _uiState.update {
+            it.copy(
+                activeEqPreset = preset.name,
+                eqBands = preset.bands,
+                bassBoost = preset.bassBoost,
+                trebleLevel = preset.treble,
+                eqPreampDb = preset.preampDb,
+                virtualizer = preset.virtualizer,
+                reverbPreset = preset.reverb
+            )
+        }
+        applyCurrentEqStateToProcessors(persistAndSyncGlobal = true)
     }
 
     fun setEqBand(band: Int, level: Int) {
-        equalizerManager?.setBandLevel(band, level)
-        audiophileDspProcessor.setBandGainDb(band, level.toFloat())
         val updated = _uiState.value.eqBands.toMutableList()
         if (band in updated.indices) {
-            updated[band] = level
+            updated[band] = level.coerceIn(-15, 15)
         }
         _uiState.update { it.copy(eqBands = updated, activeEqPreset = "Пользовательский") }
+        applyCurrentEqStateToProcessors(persistAndSyncGlobal = true)
     }
 
     fun setBassBoost(strength: Int) {
-        equalizerManager?.setBassBoostStrength(strength)
-        audiophileDspProcessor.setBassShelfFromPercent(strength)
-        _uiState.update { it.copy(bassBoost = strength) }
+        val clamped = strength.coerceIn(0, 100)
+        _uiState.update { it.copy(bassBoost = clamped) }
+        applyCurrentEqStateToProcessors(persistAndSyncGlobal = true)
     }
 
     fun setVirtualizer(strength: Int) {
-        equalizerManager?.setVirtualizerStrength(strength)
-        audiophileDspProcessor.setCrossfeedEnabled(strength >= 25)
-        _uiState.update { it.copy(virtualizer = strength) }
+        val clamped = strength.coerceIn(0, 100)
+        _uiState.update { it.copy(virtualizer = clamped) }
+        applyCurrentEqStateToProcessors(persistAndSyncGlobal = true)
     }
 
     fun setLoudness(gain: Int) {
-        equalizerManager?.setLoudnessGain(gain)
-        _uiState.update { it.copy(loudnessGain = gain) }
+        val clamped = gain.coerceIn(0, 1000)
+        _uiState.update { it.copy(loudnessGain = clamped) }
+        applyCurrentEqStateToProcessors(persistAndSyncGlobal = true)
     }
 
     fun setReverb(preset: Short) {
-        equalizerManager?.setReverbPreset(preset)
         _uiState.update { it.copy(reverbPreset = preset) }
+        applyCurrentEqStateToProcessors(persistAndSyncGlobal = true)
     }
 
     fun resetEq() {
-        applyEqPreset("Normal (Плоский)")
-        setPreamp(0.0f)
-        setBassBoost(0)
-        setVirtualizer(0)
-        setLoudness(0)
-        setReverb(0)
+        _uiState.update {
+            it.copy(
+                activeEqPreset = "Normal (Плоский)",
+                eqBands = listOf(0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+                eqPreampDb = 0.0f,
+                bassBoost = 0,
+                trebleLevel = 30,
+                virtualizer = 0,
+                loudnessGain = 0,
+                reverbPreset = 0
+            )
+        }
+        applyCurrentEqStateToProcessors(persistAndSyncGlobal = true)
     }
 
     private fun sortTrackList(list: List<Song>, mode: TrackSortMode): List<Song> {
@@ -1511,12 +1733,6 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
         matched?.let {
             applyEqPreset(it.name)
-            _uiState.update { state ->
-                state.copy(
-                    eqPreampDb = it.preampDb,
-                    trebleLevel = it.treble
-                )
-            }
         }
     }
 
@@ -1532,17 +1748,20 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun setPreamp(db: Float) {
-        audiophileDspProcessor.setPreampDb(db)
-        _uiState.update { it.copy(eqPreampDb = db) }
+        val clamped = db.coerceIn(-12f, 12f)
+        _uiState.update { it.copy(eqPreampDb = clamped) }
+        applyCurrentEqStateToProcessors(persistAndSyncGlobal = true)
     }
 
     fun toggleLimiter(enabled: Boolean) {
-        audiophileDspProcessor.setLimiterEnabled(enabled)
         _uiState.update { it.copy(isLimiterEnabled = enabled) }
+        applyCurrentEqStateToProcessors(persistAndSyncGlobal = false)
     }
 
     fun setTreble(level: Int) {
-        _uiState.update { it.copy(trebleLevel = level) }
+        val clamped = level.coerceIn(0, 100)
+        _uiState.update { it.copy(trebleLevel = clamped) }
+        applyCurrentEqStateToProcessors(persistAndSyncGlobal = true)
     }
 
     fun exportSettingsBackup(uri: Uri) {
@@ -1712,24 +1931,38 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun refreshStreamCacheUsage() {
         viewModelScope.launch(Dispatchers.IO) {
-            val usedBytes = StreamCacheManager.getUsedBytes(getApplication())
+            val app = getApplication<Application>()
+            val usedBytes = StreamCacheManager.getUsedBytes(app)
+            val totalCacheBytes = StreamCacheManager.getTotalAppCacheBytes(app)
             val usedMb = (usedBytes / (1024L * 1024L)).toInt()
-            val limitMb = StreamCacheManager.getLimitMb(getApplication())
+            val totalUsedMb = (totalCacheBytes / (1024L * 1024L)).toInt()
+            val limitMb = StreamCacheManager.getLimitMb(app)
+            val freeMb = StreamCacheManager.getAvailableStorageMb(app)
             _uiState.update {
-                it.copy(streamCacheUsedMb = usedMb, streamCacheLimitMb = limitMb)
+                it.copy(
+                    streamCacheUsedMb = usedMb,
+                    totalCacheUsedMb = totalUsedMb,
+                    streamCacheLimitMb = limitMb,
+                    availableStorageMb = freeMb
+                )
             }
         }
     }
 
     fun setStreamCacheLimitMb(limitMb: Int) {
         viewModelScope.launch(Dispatchers.IO) {
-            val applied = StreamCacheManager.setLimitMb(getApplication(), limitMb)
-            val usedMb = (StreamCacheManager.getUsedBytes(getApplication()) / (1024L * 1024L)).toInt()
+            val app = getApplication<Application>()
+            val applied = StreamCacheManager.setLimitMb(app, limitMb)
+            val usedMb = (StreamCacheManager.getUsedBytes(app) / (1024L * 1024L)).toInt()
+            val totalUsedMb = (StreamCacheManager.getTotalAppCacheBytes(app) / (1024L * 1024L)).toInt()
+            val freeMb = StreamCacheManager.getAvailableStorageMb(app)
             _uiState.update {
                 it.copy(
                     streamCacheLimitMb = applied,
                     streamCacheUsedMb = usedMb,
-                    statusToastMessage = "💾 Лимит кэша стриминга: ${String.format("%.1f", applied / 1024f)} ГБ"
+                    totalCacheUsedMb = totalUsedMb,
+                    availableStorageMb = freeMb,
+                    statusToastMessage = "💾 Лимит кэша стриминга: ${StreamCacheManager.formatCacheSizeMb(applied)}"
                 )
             }
         }
@@ -1737,11 +1970,23 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun clearStreamCache() {
         viewModelScope.launch(Dispatchers.IO) {
-            StreamCacheManager.clearCache(getApplication())
+            val app = getApplication<Application>()
+            if (BuildConfig.IS_CAR_EDITION) {
+                StreamCacheManager.clearAllAppCaches(app)
+            } else {
+                StreamCacheManager.clearCache(app)
+            }
+            val freeMb = StreamCacheManager.getAvailableStorageMb(app)
             _uiState.update {
                 it.copy(
                     streamCacheUsedMb = 0,
-                    statusToastMessage = "✓ Дисковый кэш стриминга очищен"
+                    totalCacheUsedMb = 0,
+                    availableStorageMb = freeMb,
+                    statusToastMessage = if (BuildConfig.IS_CAR_EDITION) {
+                        "✓ Весь кэш (стриминг, обложки, временные APK) очищен"
+                    } else {
+                        "✓ Дисковый кэш стриминга очищен"
+                    }
                 )
             }
         }
@@ -2104,8 +2349,13 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     // --------------------------------------------------------------------------------------------
     // ПЛЕЙЛИСТЫ: СОЗДАНИЕ, ДОБАВЛЕНИЕ, УДАЛЕНИЕ И ВОСПРОИЗВЕДЕНИЕ
     // --------------------------------------------------------------------------------------------
-    fun openCreatePlaylistDialog(open: Boolean) {
-        _uiState.update { it.copy(isCreatePlaylistOpen = open) }
+    fun openCreatePlaylistDialog(open: Boolean, pendingSong: Song? = null) {
+        _uiState.update {
+            it.copy(
+                isCreatePlaylistOpen = open,
+                pendingSongForNewPlaylist = if (open) (pendingSong ?: it.pendingSongForNewPlaylist) else null
+            )
+        }
     }
 
     fun openAddToPlaylistDialog(song: Song?) {
@@ -2122,19 +2372,28 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun createPlaylist(name: String, icon: String = "🎵", colorHex: String = "#00C996") {
         val trimmed = name.trim().ifBlank { "Мой плейлист" }
+        val pendingSong = _uiState.value.pendingSongForNewPlaylist
+        val initialIds = if (pendingSong != null) listOf(pendingSong.id) else emptyList()
         val newPl = com.tohsoft.music.data.model.UserPlaylist(
             name = trimmed,
             icon = icon,
-            colorHex = colorHex
+            colorHex = colorHex,
+            songIds = initialIds
         )
         val updated = listOf(newPl) + _uiState.value.userPlaylists
         repository.saveUserPlaylists(updated)
+        MediaNotificationService.syncLibraryCatalog(_uiState.value.songs, updated, _uiState.value.streamingAccounts)
         _uiState.update {
             it.copy(
                 userPlaylists = updated,
                 isCreatePlaylistOpen = false,
-                selectedPlaylistId = newPl.id,
-                statusToastMessage = "✓ Плейлист «$trimmed» успешно создан!"
+                pendingSongForNewPlaylist = null,
+                selectedPlaylistId = if (pendingSong != null) it.selectedPlaylistId else newPl.id,
+                statusToastMessage = if (pendingSong != null) {
+                    "✓ Плейлист «$trimmed» создан и трек «${pendingSong.title}» добавлен!"
+                } else {
+                    "✓ Плейлист «$trimmed» успешно создан!"
+                }
             )
         }
     }

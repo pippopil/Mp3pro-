@@ -50,7 +50,14 @@ android {
     }
 
     signingConfigs {
+        val localDebugKeystore = file("${rootDir}/debug.keystore")
         getByName("debug") {
+            if (localDebugKeystore.exists()) {
+                storeFile = localDebugKeystore
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
             enableV1Signing = true
             enableV2Signing = true
             enableV3Signing = false
@@ -181,5 +188,26 @@ kapt {
 tasks.configureEach {
     if (name.contains("AarMetadata")) {
         enabled = false
+    }
+    if (name == "assembleStandardDebug" || name == "assembleDebug") {
+        doLast {
+            val standardDir = layout.buildDirectory.dir("outputs/apk/standard/debug").get().asFile
+            val sourceApk = File(standardDir, "app-standard-debug.apk")
+            if (sourceApk.exists()) {
+                val defaultDebugDir = layout.buildDirectory.dir("outputs/apk/debug").get().asFile
+                defaultDebugDir.mkdirs()
+                val targetApk = File(defaultDebugDir, "app-debug.apk")
+                sourceApk.copyTo(targetApk, overwrite = true)
+                val sourceMeta = File(standardDir, "output-metadata.json")
+                if (sourceMeta.exists()) {
+                    val targetMeta = File(defaultDebugDir, "output-metadata.json")
+                    targetMeta.writeText(
+                        sourceMeta.readText()
+                            .replace("app-standard-debug.apk", "app-debug.apk")
+                            .replace("\"standardDebug\"", "\"debug\"")
+                    )
+                }
+            }
+        }
     }
 }

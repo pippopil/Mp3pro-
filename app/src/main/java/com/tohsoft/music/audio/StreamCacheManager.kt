@@ -1,6 +1,7 @@
 package com.tohsoft.music.audio
 
 import android.content.Context
+import android.os.StatFs
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
@@ -13,6 +14,7 @@ import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
+import com.tohsoft.music.BuildConfig
 import com.tohsoft.music.data.model.Song
 import java.io.File
 
@@ -21,30 +23,88 @@ object StreamCacheManager {
 
     private const val PREFS_NAME = "mp3_player_pro_prefs"
     private const val KEY_CACHE_LIMIT_MB = "streamCacheLimitMb"
-    const val DEFAULT_LIMIT_MB = 1536 // 1.5 ГБ по умолчанию (диапазон 1–2 ГБ)
-    private const val PREFETCH_MAX_BYTES = 14L * 1024L * 1024L // До 14 МБ на трек (целый MP3 320 kbps)
+
+    // Безопасные пределы для автомобильных ГУ (Android 9, ограниченный объём eMMC)
+    const val CAR_MIN_LIMIT_MB = 16
+    const val CAR_DEFAULT_LIMIT_MB = 64
+    const val CAR_MAX_LIMIT_MB = 128
+    private const val CAR_LOW_STORAGE_GUARD_MB = 512L
+    private const val CAR_CRITICAL_STORAGE_GUARD_MB = 300L
+    const val CAR_COVERS_CACHE_MAX_BYTES = 10L * 1024L * 1024L // 10 МБ на обложки в Car-версии
+
+    // Пределы для смартфонов и планшетов (Standard)
+    const val STANDARD_MIN_LIMIT_MB = 512
+    const val STANDARD_DEFAULT_LIMIT_MB = 1536
+    const val STANDARD_MAX_LIMIT_MB = 2048
+    const val STANDARD_COVERS_CACHE_MAX_BYTES = 60L * 1024L * 1024L
+
+    val MIN_LIMIT_MB: Int
+        get() = if (BuildConfig.IS_CAR_EDITION) CAR_MIN_LIMIT_MB else STANDARD_MIN_LIMIT_MB
+
+    val MAX_LIMIT_MB: Int
+        get() = if (BuildConfig.IS_CAR_EDITION) CAR_MAX_LIMIT_MB else STANDARD_MAX_LIMIT_MB
+
+    val DEFAULT_LIMIT_MB: Int
+        get() = if (BuildConfig.IS_CAR_EDITION) CAR_DEFAULT_LIMIT_MB else STANDARD_DEFAULT_LIMIT_MB
+
+    val SELECTABLE_LIMITS_MB: List<Int>
+        get() = if (BuildConfig.IS_CAR_EDITION) listOf(32, 64, 128) else listOf(1024, 1536, 2048)
+
+    private val PREFETCH_MAX_BYTES: Long
+        get() = if (BuildConfig.IS_CAR_EDITION) 6L * 1024L * 1024L else 14L * 1024L * 1024L
 
     @Volatile
     private var simpleCache: SimpleCache? = null
     @Volatile
     private var cacheDataSourceFactory: CacheDataSource.Factory? = null
 
+    fun formatCacheSizeMb(mb: Int): String {
+        return if (mb >= 1024) {
+            val gb = mb / 1024f
+            if (mb % 1024 == 0) "${mb / 1024} ГБ" else String.format("%.1f ГБ", gb)
+        } else {
+            "$mb МБ"
+        }
+    }
+
+    fun getAvailableStorageMb(context: Context): Long {
+        return try {
+            val stat = StatFs(context.applicationContext.cacheDir.absolutePath)
+            stat.availableBytes / (1024L * 1024L)
+        } catch (_: Exception) {
+            -1L
+        }
+    }
+
     fun getLimitMb(context: Context): Int {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        return prefs.getInt(KEY_CACHE_LIMIT_MB, DEFAULT_LIMIT_MB).coerceIn(512, 2048)
+        val saved = prefs.getInt(KEY_CACHE_LIMIT_MB, DEFAULT_LIMIT_MB)
+        var effective = saved.coerceIn(MIN_LIMIT_MB, MAX_LIMIT_MB)
+        if (BuildConfig.IS_CAR_EDITION) {
+            val freeMb = getAvailableStorageMb(context)
+            if (freeMb in 0 until CAR_CRITICAL_STORAGE_GUARD_MB) {
+                effective = CAR_MIN_LIMIT_MB
+            } else if (freeMb in CAR_CRITICAL_STORAGE_GUARD_MB until CAR_LOW_STORAGE_GUARD_MB) {
+                effective = effective.coerceAtMost(32)
+            }
+        }
+        return effective
     }
 
     fun setLimitMb(context: Context, limitMb: Int): Int {
-        val clamped = limitMb.coerceIn(512, 2048)
+        val clamped = limitMb.coerceIn(MIN_LIMIT_MB, MAX_LIMIT_MB)
         val appCtx = context.applicationContext
         appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putInt(KEY_CACHE_LIMIT_MB, clamped)
             .apply()
-        // Если текущий объём кэша превышает новый лимит — аккуратно подрезаем старые записи без сброса инстанса
+        trimStreamCacheToBytes(appCtx, clamped.toLong() * 1024L * 1024L)
+        return clamped
+    }
+
+    private fun trimStreamCacheToBytes(context: Context, maxBytes: Long) {
         try {
-            val cache = getOrCreateCache(appCtx)
-            val maxBytes = clamped.toLong() * 1024L * 1024L
+            val cache = getOrCreateCache(context)
             if (cache.cacheSpace > maxBytes) {
                 for (key in cache.keys.toList()) {
                     if (cache.cacheSpace <= maxBytes) break
@@ -53,7 +113,82 @@ object StreamCacheManager {
             }
         } catch (_: Exception) {
         }
-        return clamped
+    }
+
+    /**
+     * Защита флеш-памяти ГУ от переполнения (anti-brick):
+     * вызывается при старте приложения — обрезает старый большой кэш (например после обновления с 1.5 ГБ),
+     * удаляет устаревшие APK установщики и лишние файлы обложек, а при нехватке свободного места (< 512 МБ)
+     * агрессивно освобождает кэш.
+     */
+    fun enforceCarStorageSafety(context: Context) {
+        val appCtx = context.applicationContext
+        try {
+            // 1. Всегда чистим временные файлы загрузок и старые APK обновления старше 12 часов
+            cleanupStaleDir(File(appCtx.cacheDir, "dl_tmp"), maxAgeMs = 60L * 60L * 1000L)
+            cleanupStaleDir(File(appCtx.cacheDir, "updates"), maxAgeMs = 12L * 60L * 60L * 1000L)
+
+            // 2. Ограничиваем папку сгенерированных/скачанных обложек
+            val maxCoversBytes = if (BuildConfig.IS_CAR_EDITION) CAR_COVERS_CACHE_MAX_BYTES else STANDARD_COVERS_CACHE_MAX_BYTES
+            trimDirectoryLru(File(appCtx.cacheDir, "covers"), maxCoversBytes)
+
+            if (!BuildConfig.IS_CAR_EDITION) return
+
+            // 3. Для Car-версии: если в преференсах остался гигабайтный лимит от старой версии — сразу понижаем
+            val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val saved = prefs.getInt(KEY_CACHE_LIMIT_MB, CAR_DEFAULT_LIMIT_MB)
+            if (saved > CAR_MAX_LIMIT_MB) {
+                prefs.edit().putInt(KEY_CACHE_LIMIT_MB, CAR_DEFAULT_LIMIT_MB).apply()
+            }
+
+            // 4. Проверяем реальное свободное место на разделе /data ГУ
+            val freeMb = getAvailableStorageMb(appCtx)
+            when {
+                freeMb in 0 until CAR_CRITICAL_STORAGE_GUARD_MB -> {
+                    // Критически мало памяти на ГУ (< 300 МБ): полностью очищаем аудио- и медиа-кэш
+                    clearAllAppCaches(appCtx)
+                }
+                freeMb in CAR_CRITICAL_STORAGE_GUARD_MB until CAR_LOW_STORAGE_GUARD_MB -> {
+                    trimStreamCacheToBytes(appCtx, 16L * 1024L * 1024L)
+                    trimDirectoryLru(File(appCtx.cacheDir, "covers"), 4L * 1024L * 1024L)
+                    trimDirectoryLru(File(appCtx.cacheDir, "image_cache"), 6L * 1024L * 1024L)
+                }
+                else -> {
+                    val limitBytes = getLimitMb(appCtx).toLong() * 1024L * 1024L
+                    trimStreamCacheToBytes(appCtx, limitBytes)
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun trimDirectoryLru(dir: File, maxBytes: Long) {
+        try {
+            if (!dir.exists() || !dir.isDirectory) return
+            val files = dir.listFiles()?.filter { it.isFile } ?: return
+            var total = files.sumOf { it.length() }
+            if (total <= maxBytes) return
+            val sortedOldestFirst = files.sortedBy { it.lastModified() }
+            for (file in sortedOldestFirst) {
+                if (total <= maxBytes) break
+                val len = file.length()
+                if (file.delete()) {
+                    total -= len
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun cleanupStaleDir(dir: File, maxAgeMs: Long) {
+        try {
+            if (!dir.exists() || !dir.isDirectory) return
+            val cutoff = System.currentTimeMillis() - maxAgeMs
+            dir.listFiles()?.forEach { file ->
+                if (file.isFile && file.lastModified() < cutoff) {
+                    file.delete()
+                }
+            }
+        } catch (_: Exception) {}
     }
 
     @Synchronized
@@ -76,7 +211,7 @@ object StreamCacheManager {
         cacheDataSourceFactory?.let { return it }
         val appCtx = context.applicationContext
         val httpFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent("MP3PlayerPro-Android/1.1.0")
+            .setUserAgent("MP3PlayerPro-Android/${BuildConfig.VERSION_NAME}")
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(25_000)
@@ -88,10 +223,6 @@ object StreamCacheManager {
             .also { cacheDataSourceFactory = it }
     }
 
-    /**
-     * Постоянный ключ кэша для потокового трека (не зависит от истекающей подписанной CDN-ссылки).
-     * Для локальных файлов (content://, file://) возвращает null, чтобы не дублировать их в кэше.
-     */
     fun cacheKeyForSong(song: Song): String? {
         val uri = song.contentUri
         val scheme = uri.scheme?.lowercase() ?: return null
@@ -115,9 +246,6 @@ object StreamCacheManager {
         }
     }
 
-    /**
-     * Проверяет, полностью ли трек уже лежит в дисковом кэше (можно воспроизвести без сети на трассе).
-     */
     fun isTrackFullyCached(context: Context, cacheKey: String?): Boolean {
         if (cacheKey.isNullOrBlank()) return false
         return try {
@@ -142,6 +270,24 @@ object StreamCacheManager {
         }
     }
 
+    fun getTotalAppCacheBytes(context: Context): Long {
+        val appCtx = context.applicationContext
+        val streamBytes = getUsedBytes(appCtx)
+        val coversBytes = dirSizeBytes(File(appCtx.cacheDir, "covers"))
+        val coilBytes = dirSizeBytes(File(appCtx.cacheDir, "image_cache"))
+        val updatesBytes = dirSizeBytes(File(appCtx.cacheDir, "updates"))
+        return streamBytes + coversBytes + coilBytes + updatesBytes
+    }
+
+    private fun dirSizeBytes(dir: File): Long {
+        return try {
+            if (!dir.exists() || !dir.isDirectory) return 0L
+            dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        } catch (_: Exception) {
+            0L
+        }
+    }
+
     fun clearCache(context: Context): Boolean {
         return try {
             val cache = getOrCreateCache(context)
@@ -155,11 +301,31 @@ object StreamCacheManager {
     }
 
     /**
-     * Предбуферизация следующего потокового трека на диск в фоне, чтобы при пропадании сети
-     * воспроизведение не прерывалось.
+     * Полная безопасная очистка всех кэшей приложения (аудиопотоки, обложки, Coil, временные APK).
      */
+    fun clearAllAppCaches(context: Context): Boolean {
+        val appCtx = context.applicationContext
+        val ok = clearCache(appCtx)
+        listOf("covers", "image_cache", "updates", "dl_tmp").forEach { sub ->
+            try {
+                val dir = File(appCtx.cacheDir, sub)
+                if (dir.exists()) {
+                    dir.listFiles()?.forEach { it.deleteRecursively() }
+                }
+            } catch (_: Exception) {}
+        }
+        return ok
+    }
+
     fun prefetchTrack(context: Context, directUrl: String, cacheKey: String) {
         if (directUrl.isBlank() || cacheKey.isBlank()) return
+        // На ГУ при свободном месте < 512 МБ полностью отключаем фоновую предзагрузку, чтобы не забивать память
+        if (BuildConfig.IS_CAR_EDITION) {
+            val freeMb = getAvailableStorageMb(context)
+            if (freeMb in 0 until CAR_LOW_STORAGE_GUARD_MB) {
+                return
+            }
+        }
         if (isTrackFullyCached(context, cacheKey)) return
         try {
             val factory = buildCacheDataSourceFactory(context) as CacheDataSource.Factory
@@ -173,7 +339,6 @@ object StreamCacheManager {
             val writer = CacheWriter(dataSource, dataSpec, null, null)
             writer.cache()
         } catch (_: Exception) {
-            // Прерывание при смене трека или отсутствии сети — штатная ситуация
         }
     }
 }

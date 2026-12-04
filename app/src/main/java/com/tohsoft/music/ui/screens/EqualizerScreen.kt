@@ -177,6 +177,9 @@ fun PowerampRotaryDial(
     onValueChange: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val latestValue by rememberUpdatedState(value)
+    val latestOnValueChange by rememberUpdatedState(onValueChange)
+
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
@@ -196,6 +199,7 @@ fun PowerampRotaryDial(
                         val down = awaitFirstDown(requireUnconsumed = false)
                         var dragDistance = 0f
                         var lastPos = down.position
+                        var workingValue = latestValue
 
                         while (true) {
                             val event = awaitPointerEvent()
@@ -203,8 +207,8 @@ fun PowerampRotaryDial(
                             if (!change.pressed) {
                                 // Tap detection: if barely moved, cycle +20%
                                 if (dragDistance < 10f) {
-                                    val next = if (value >= 0.95f) 0f else (value + 0.20f).coerceIn(0f, 1f)
-                                    onValueChange(next)
+                                    val next = if (latestValue >= 0.95f) 0f else (latestValue + 0.20f).coerceIn(0f, 1f)
+                                    latestOnValueChange(next)
                                 }
                                 break
                             }
@@ -215,8 +219,8 @@ fun PowerampRotaryDial(
                             dragDistance += abs(currentPos.y - lastPos.y) + abs(currentPos.x - lastPos.x)
                             if (dragDistance > 6f) {
                                 change.consume()
-                                val newVal = (value + delta).coerceIn(0f, 1f)
-                                onValueChange(newVal)
+                                workingValue = (workingValue + delta).coerceIn(0f, 1f)
+                                latestOnValueChange(workingValue)
                             }
                             lastPos = currentPos
                         }
@@ -400,8 +404,12 @@ fun EqualizerScreen(
     trebleLevel: Int = 30,
     currentSongTitle: String = "MP3 Player Pro",
     currentSongGenre: String = "Все",
+    isGlobalEqForExternalEnabled: Boolean = false,
+    globalEqStatusText: String = "",
     onClose: () -> Unit,
+    onGoHome: () -> Unit = {},
     onToggleEnabled: (Boolean) -> Unit,
+    onToggleGlobalEqForExternal: (Boolean) -> Unit = {},
     onSelectPreset: (String) -> Unit,
     onBandChange: (Int, Int) -> Unit,
     onBassBoostChange: (Int) -> Unit,
@@ -444,8 +452,38 @@ fun EqualizerScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                IconButton(onClick = onClose) {
-                    Text("←", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0x22FFFFFF),
+                        border = BorderStroke(1.dp, Color(0x33FFFFFF)),
+                        modifier = Modifier.clickable { onClose() }
+                    ) {
+                        Text(
+                            text = "←",
+                            color = Color.White,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0x2200C996),
+                        border = BorderStroke(1.dp, Color(0x5500C996)),
+                        modifier = Modifier.clickable { onGoHome() }
+                    ) {
+                        Text(
+                            text = "⌂",
+                            color = ColorTurquoise,
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                        )
+                    }
                 }
 
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -561,7 +599,61 @@ fun EqualizerScreen(
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
+
+            // Быстрый переключатель системного EQ для Я.Навигатора / Я.Музыки на ГУ
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = if (isGlobalEqForExternalEnabled) Color(0x2200C996) else Color(0x18FFFFFF),
+                border = BorderStroke(
+                    1.dp,
+                    if (isGlobalEqForExternalEnabled) ColorTurquoise.copy(alpha = 0.65f) else Color(0x28FFFFFF)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onToggleGlobalEqForExternal(!isGlobalEqForExternalEnabled) }
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (isGlobalEqForExternalEnabled) {
+                                "🟢 Системный EQ для Я.Навигатора / Я.Музыки: ВКЛ"
+                            } else {
+                                "⚪ Системный EQ для сторонних приложений: ВЫКЛ"
+                            },
+                            color = if (isGlobalEqForExternalEnabled) ColorTurquoise else Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (globalEqStatusText.isNotBlank()) {
+                            Text(
+                                text = globalEqStatusText,
+                                color = ColorTextMuted,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (isGlobalEqForExternalEnabled) "ОТКЛ" else "ВКЛЮЧИТЬ",
+                        color = if (isGlobalEqForExternalEnabled) Color(0xFFFCA5A5) else ColorNeonGreen,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
 
             // MAIN EQUALIZER INTERFACE: PREAMP + SLIDERS / PARAMETRIC CARDS / DSP
             Box(
@@ -859,28 +951,52 @@ fun EqualizerScreen(
                                     .padding(bottom = 12.dp)
                             ) {
                                 Column(modifier = Modifier.padding(14.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text("🎚", fontSize = 18.sp)
-                                        Spacer(Modifier.width(8.dp))
-                                        Text("Системный DSP для сторонних плееров", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                            Text("🎚", fontSize = 18.sp)
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                "Системный DSP (Я.Навигатор / Я.Музыка)",
+                                                color = Color.White,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 13.sp
+                                            )
+                                        }
+                                        Switch(
+                                            checked = isGlobalEqForExternalEnabled,
+                                            onCheckedChange = onToggleGlobalEqForExternal,
+                                            colors = SwitchDefaults.colors(
+                                                checkedThumbColor = Color.White,
+                                                checkedTrackColor = ColorNeonGreen,
+                                                uncheckedTrackColor = Color(0x33FFFFFF)
+                                            )
+                                        )
                                     }
                                     Spacer(Modifier.height(6.dp))
                                     Text(
-                                        text = "Эквалайзер перехватывает сессии Яндекс Музыки, Spotify и VK (Session 0). Все звуковые эффекты применяются ко всей системе Android.",
+                                        text = "Обрабатывает общий аудиопоток ГУ (Session 0) и перехватывает сессии Яндекс Навигатора, Яндекс Музыки, Spotify и VK. При воспроизведении внутри MP3 Player Pro глобальный микс автоматически уступает, чтобы не было двойной обработки.",
                                         color = ColorTextMuted,
                                         fontSize = 12.sp
                                     )
                                     Spacer(Modifier.height(8.dp))
                                     Surface(
                                         shape = RoundedCornerShape(8.dp),
-                                        color = Color(0x3300C996)
+                                        color = if (isGlobalEqForExternalEnabled) Color(0x3300C996) else Color(0x22FFFFFF)
                                     ) {
                                         Text(
-                                            text = "🟢 DSP-микшер активен: все эффекты включены",
-                                            color = ColorTurquoise,
+                                            text = if (isGlobalEqForExternalEnabled) {
+                                                "🟢 ${globalEqStatusText.ifBlank { "Активен: глобальный микс (Session 0)" }}"
+                                            } else {
+                                                "⚪ Отключён: включите тумблер выше, чтобы звук работал в Я.Навигаторе и Я.Музыке"
+                                            },
+                                            color = if (isGlobalEqForExternalEnabled) ColorTurquoise else ColorTextMuted,
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 11.sp,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                                         )
                                     }
                                 }

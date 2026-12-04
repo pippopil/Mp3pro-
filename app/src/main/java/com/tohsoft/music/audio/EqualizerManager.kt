@@ -30,7 +30,10 @@ data class EqPreset(
     val parametricBands: List<EqParametricBand> = emptyList()
 )
 
-class EqualizerManager(private var audioSessionId: Int) {
+class EqualizerManager(
+    private var audioSessionId: Int,
+    private val manageGlobalSessionZero: Boolean = false
+) {
 
     private var equalizer: Equalizer? = null
     private var bassBoost: BassBoost? = null
@@ -38,11 +41,11 @@ class EqualizerManager(private var audioSessionId: Int) {
     private var presetReverb: PresetReverb? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
 
-    // System-wide Android AudioEffect instances applied to Global Audio Session 0
+    // Optional System-wide Android AudioEffect instances applied to Global Audio Session 0
     private var systemEqualizer: Equalizer? = null
     private var systemBassBoost: BassBoost? = null
     private var systemVirtualizer: Virtualizer? = null
-    var isSystemWideAudioEffectEnabled: Boolean = true
+    var isSystemWideAudioEffectEnabled: Boolean = manageGlobalSessionZero
     private var registeredContext: Context? = null
 
     var isEnabled: Boolean = true
@@ -59,6 +62,8 @@ class EqualizerManager(private var audioSessionId: Int) {
 
     private var currentBassBoostPercent: Int = 0
     private var currentVirtualizerPercent: Int = 0
+    private var currentLoudnessMb: Int = 0
+    private var currentReverbPreset: Short = PresetReverb.PRESET_NONE
 
     // 10 Center Frequencies in Hz for wide-band EQ
     val centerFrequencies = listOf(31, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)
@@ -67,12 +72,15 @@ class EqualizerManager(private var audioSessionId: Int) {
     val currentBands = IntArray(10) { 0 }
 
     companion object {
+        // Повышенный приоритет, чтобы наш EQ побеждал штатный системный эффект с приоритетом 0 на ГУ Android 9
+        private const val EFFECT_PRIORITY = 10
+
         val PRESETS = listOf(
             // Студия и Аудиофилы (профили Poweramp)
             EqPreset(
                 "1MORE Quad Driver", "Студия",
-                listOf(4, 6, 2, -1, 1, 3, 2, 4, 6, 5),
-                35, 25, PresetReverb.PRESET_PLATE, 40, 0.0f,
+                listOf(5, 6, 3, -1, 1, 3, 2, 4, 6, 5),
+                40, 25, PresetReverb.PRESET_PLATE, 40, 0.0f,
                 listOf(
                     EqParametricBand(1, 105, 9.8f, 0.70f, "#EF4444"),
                     EqParametricBand(2, 275, 2.5f, 1.38f, "#DC2626"),
@@ -84,7 +92,7 @@ class EqualizerManager(private var audioSessionId: Int) {
             EqPreset(
                 "Harman Target 2024", "Студия",
                 listOf(6, 5, 3, 0, 0, 1, 2, 4, 3, 2),
-                40, 20, PresetReverb.PRESET_SMALLROOM, 30, -1.0f,
+                45, 20, PresetReverb.PRESET_SMALLROOM, 35, -0.5f,
                 listOf(
                     EqParametricBand(1, 80, 5.5f, 0.85f, "#EF4444"),
                     EqParametricBand(2, 300, -1.0f, 1.20f, "#EAB308"),
@@ -93,66 +101,66 @@ class EqualizerManager(private var audioSessionId: Int) {
                     EqParametricBand(5, 8500, 2.0f, 0.90f, "#A855F7")
                 )
             ),
-            EqPreset("Studio Reference (Студийный плоский)", "Студия", listOf(0, 0, 0, 0, 0, 0, 0, 0, 0, 0), 0, 0, PresetReverb.PRESET_NONE, 0, 0.0f),
-            EqPreset("Open-Back Audiophile (Sennheiser HD)", "Студия", listOf(4, 3, 1, 0, 0, 0, 1, 2, 3, 2), 25, 30, PresetReverb.PRESET_MEDIUMROOM, 25, -0.5f),
-            EqPreset("Warm Vinyl LP (Виниловая теплота)", "Студия", listOf(5, 4, 3, 2, 1, 0, -1, -2, -3, -4), 40, 15, PresetReverb.PRESET_SMALLROOM, 10, 0.5f),
-            EqPreset("Clear Vocal / De-Esser", "Студия", listOf(-3, -2, 0, 2, 4, 5, 4, -2, -1, 1), 10, 15, PresetReverb.PRESET_SMALLROOM, 20, 0.0f),
+            EqPreset("Studio Reference (Студийный плоский)", "Студия", listOf(0, 0, 0, 0, 0, 0, 0, 0, 0, 0), 0, 0, PresetReverb.PRESET_NONE, 30, 0.0f),
+            EqPreset("Open-Back Audiophile (Sennheiser HD)", "Студия", listOf(5, 4, 2, 0, 0, 0, 1, 2, 3, 2), 30, 30, PresetReverb.PRESET_MEDIUMROOM, 35, 0.0f),
+            EqPreset("Warm Vinyl LP (Виниловая теплота)", "Студия", listOf(6, 5, 3, 2, 1, 0, -1, -2, -3, -4), 45, 15, PresetReverb.PRESET_SMALLROOM, 15, 0.5f),
+            EqPreset("Clear Vocal / De-Esser", "Студия", listOf(-2, -1, 0, 2, 4, 5, 4, -2, -1, 1), 15, 15, PresetReverb.PRESET_SMALLROOM, 25, 0.0f),
 
             // Жанры
-            EqPreset("Normal (Плоский)", "Музыка", listOf(0, 0, 0, 0, 0, 0, 0, 0, 0, 0), 0, 0, PresetReverb.PRESET_NONE, 0, 0.0f),
-            EqPreset("Rock (Рок)", "Жанры", listOf(5, 4, 3, -1, -2, 1, 3, 5, 6, 6), 35, 20, PresetReverb.PRESET_PLATE, 45, -1.0f),
-            EqPreset("Pop (Поп)", "Жанры", listOf(-1, 2, 4, 5, 4, 2, -1, 2, 4, 3), 25, 15, PresetReverb.PRESET_SMALLROOM, 30, 0.0f),
-            EqPreset("Jazz (Джаз)", "Жанры", listOf(4, 3, 1, 2, -1, -1, 0, 2, 4, 4), 20, 30, PresetReverb.PRESET_MEDIUMROOM, 35, 0.0f),
-            EqPreset("Classical (Классика)", "Жанры", listOf(5, 4, 3, 2, -1, -1, 0, 2, 4, 5), 10, 40, PresetReverb.PRESET_LARGEHALL, 35, 0.0f),
-            EqPreset("Hip-Hop (Хип-хоп / Рэп)", "Жанры", listOf(8, 7, 5, 1, -1, -1, 2, 2, 4, 4), 60, 25, PresetReverb.PRESET_SMALLROOM, 30, -2.0f),
-            EqPreset("Electronic / EDM (Клубная)", "Жанры", listOf(7, 6, 4, 1, 0, 2, 3, 5, 6, 6), 50, 35, PresetReverb.PRESET_PLATE, 50, -1.5f),
-            EqPreset("Heavy Metal (Тяжёлый метал)", "Жанры", listOf(6, 5, 1, -2, -3, 2, 5, 7, 8, 8), 40, 25, PresetReverb.PRESET_PLATE, 60, -2.0f),
-            EqPreset("Acoustic (Акустика)", "Жанры", listOf(3, 3, 2, 1, 2, 3, 3, 4, 4, 3), 15, 20, PresetReverb.PRESET_MEDIUMROOM, 35, 0.0f),
-            EqPreset("R&B / Soul (Ритм-н-блюз)", "Жанры", listOf(6, 6, 4, 1, -1, 1, 3, 4, 5, 5), 45, 25, PresetReverb.PRESET_SMALLROOM, 35, -0.5f),
-            EqPreset("Blues (Блюз)", "Жанры", listOf(3, 4, 2, 0, -1, 1, 2, 3, 4, 4), 25, 20, PresetReverb.PRESET_PLATE, 30, 0.0f),
-            EqPreset("Reggae (Регги)", "Жанры", listOf(7, 7, 4, 0, -2, 1, 3, 4, 4, 3), 55, 15, PresetReverb.PRESET_PLATE, 25, -1.0f),
-            EqPreset("Latin (Латино)", "Жанры", listOf(4, 3, 1, 0, -1, 0, 2, 4, 5, 5), 30, 20, PresetReverb.PRESET_SMALLROOM, 40, 0.0f),
-            EqPreset("Country (Кантри)", "Жанры", listOf(3, 2, 1, 0, 2, 2, 1, 3, 3, 2), 20, 15, PresetReverb.PRESET_SMALLROOM, 25, 0.0f),
-            EqPreset("Dance / House (Танцевальный)", "Жанры", listOf(6, 6, 4, 1, 0, 2, 4, 5, 6, 5), 50, 30, PresetReverb.PRESET_PLATE, 45, -1.0f),
-            EqPreset("Techno / Trance (Транс)", "Жанры", listOf(7, 6, 3, 0, -1, 2, 4, 6, 7, 8), 55, 40, PresetReverb.PRESET_PLATE, 55, -1.5f),
-            EqPreset("Drum & Bass (DnB 174 BPM)", "Жанры", listOf(10, 8, 3, 4, 1, 2, 4, 5, 7, 6), 75, 30, PresetReverb.PRESET_PLATE, 50, -2.5f),
-            EqPreset("Peak-Time Techno (Берлинский рейв)", "Жанры", listOf(9, 7, 2, -1, 0, 3, 5, 6, 8, 7), 65, 45, PresetReverb.PRESET_LARGEHALL, 60, -2.0f),
-            EqPreset("Phonk & 808 Drift (Фонк 808)", "Жанры", listOf(11, 9, 4, 0, -2, 1, 4, 6, 7, 8), 80, 35, PresetReverb.PRESET_PLATE, 55, -2.5f),
+            EqPreset("Normal (Плоский)", "Музыка", listOf(0, 0, 0, 0, 0, 0, 0, 0, 0, 0), 0, 0, PresetReverb.PRESET_NONE, 30, 0.0f),
+            EqPreset("Rock (Рок)", "Жанры", listOf(6, 5, 3, -1, -2, 1, 3, 5, 6, 6), 45, 20, PresetReverb.PRESET_PLATE, 45, -0.5f),
+            EqPreset("Pop (Поп)", "Жанры", listOf(2, 4, 4, 4, 3, 2, 0, 2, 4, 3), 35, 15, PresetReverb.PRESET_SMALLROOM, 35, 0.0f),
+            EqPreset("Jazz (Джаз)", "Жанры", listOf(5, 4, 2, 2, -1, -1, 0, 2, 4, 4), 30, 30, PresetReverb.PRESET_MEDIUMROOM, 35, 0.0f),
+            EqPreset("Classical (Классика)", "Жанры", listOf(5, 4, 3, 2, -1, -1, 0, 2, 4, 5), 20, 40, PresetReverb.PRESET_LARGEHALL, 35, 0.0f),
+            EqPreset("Hip-Hop (Хип-хоп / Рэп)", "Жанры", listOf(9, 8, 5, 1, -1, -1, 2, 2, 4, 4), 70, 25, PresetReverb.PRESET_SMALLROOM, 35, -1.0f),
+            EqPreset("Electronic / EDM (Клубная)", "Жанры", listOf(8, 7, 4, 1, 0, 2, 3, 5, 6, 6), 60, 35, PresetReverb.PRESET_PLATE, 50, -0.8f),
+            EqPreset("Heavy Metal (Тяжёлый метал)", "Жанры", listOf(7, 6, 2, -2, -3, 2, 5, 7, 8, 8), 50, 25, PresetReverb.PRESET_PLATE, 60, -1.0f),
+            EqPreset("Acoustic (Акустика)", "Жанры", listOf(4, 3, 2, 1, 2, 3, 3, 4, 4, 3), 25, 20, PresetReverb.PRESET_MEDIUMROOM, 35, 0.0f),
+            EqPreset("R&B / Soul (Ритм-н-блюз)", "Жанры", listOf(7, 6, 4, 1, -1, 1, 3, 4, 5, 5), 55, 25, PresetReverb.PRESET_SMALLROOM, 35, -0.5f),
+            EqPreset("Blues (Блюз)", "Жанры", listOf(4, 4, 2, 0, -1, 1, 2, 3, 4, 4), 30, 20, PresetReverb.PRESET_PLATE, 30, 0.0f),
+            EqPreset("Reggae (Регги)", "Жанры", listOf(8, 7, 4, 0, -2, 1, 3, 4, 4, 3), 65, 15, PresetReverb.PRESET_PLATE, 25, -0.5f),
+            EqPreset("Latin (Латино)", "Жанры", listOf(5, 4, 2, 0, -1, 0, 2, 4, 5, 5), 40, 20, PresetReverb.PRESET_SMALLROOM, 40, 0.0f),
+            EqPreset("Country (Кантри)", "Жанры", listOf(4, 3, 1, 0, 2, 2, 1, 3, 3, 2), 25, 15, PresetReverb.PRESET_SMALLROOM, 30, 0.0f),
+            EqPreset("Dance / House (Танцевальный)", "Жанры", listOf(7, 7, 4, 1, 0, 2, 4, 5, 6, 5), 60, 30, PresetReverb.PRESET_PLATE, 45, -0.5f),
+            EqPreset("Techno / Trance (Транс)", "Жанры", listOf(8, 7, 3, 0, -1, 2, 4, 6, 7, 8), 65, 40, PresetReverb.PRESET_PLATE, 55, -0.8f),
+            EqPreset("Drum & Bass (DnB 174 BPM)", "Жанры", listOf(11, 9, 4, 3, 1, 2, 4, 5, 7, 6), 80, 30, PresetReverb.PRESET_PLATE, 50, -1.0f),
+            EqPreset("Peak-Time Techno (Берлинский рейв)", "Жанры", listOf(10, 8, 3, -1, 0, 3, 5, 6, 8, 7), 70, 45, PresetReverb.PRESET_LARGEHALL, 60, -1.0f),
+            EqPreset("Phonk & 808 Drift (Фонк 808)", "Жанры", listOf(12, 10, 5, 0, -2, 1, 4, 6, 7, 8), 85, 35, PresetReverb.PRESET_PLATE, 55, -1.0f),
 
             // Бас и драйв
-            EqPreset("Bass Boost Ultra (Ультра Бас)", "Бас и драйв", listOf(12, 10, 8, 4, 1, 0, 0, 0, 0, 0), 85, 10, PresetReverb.PRESET_NONE, 20, -3.0f),
-            EqPreset("Deep Sub-Bass (Глубокий саб)", "Бас и драйв", listOf(14, 11, 7, 2, 0, -1, -1, 0, 0, 0), 95, 15, PresetReverb.PRESET_NONE, 15, -3.5f),
-            EqPreset("Punchy Kick (Панч бочки)", "Бас и драйв", listOf(6, 9, 7, 3, 0, 1, 2, 3, 2, 1), 70, 15, PresetReverb.PRESET_NONE, 25, -1.5f),
-            EqPreset("Car Audio Punch (Для авто)", "Бас и драйв", listOf(9, 8, 5, 2, -1, 1, 3, 5, 6, 7), 75, 30, PresetReverb.PRESET_PLATE, 45, -2.0f),
+            EqPreset("Bass Boost Ultra (Ультра Бас)", "Бас и драйв", listOf(13, 11, 8, 4, 1, 0, 0, 1, 1, 0), 90, 10, PresetReverb.PRESET_NONE, 30, -1.0f),
+            EqPreset("Deep Sub-Bass (Глубокий саб)", "Бас и драйв", listOf(15, 12, 8, 2, 0, -1, -1, 0, 1, 0), 100, 15, PresetReverb.PRESET_NONE, 25, -1.2f),
+            EqPreset("Punchy Kick (Панч бочки)", "Бас и драйв", listOf(8, 10, 8, 3, 0, 1, 2, 3, 2, 1), 75, 15, PresetReverb.PRESET_NONE, 30, -0.5f),
+            EqPreset("Car Audio Punch (Для авто)", "Бас и драйв", listOf(10, 9, 6, 2, -1, 1, 3, 5, 6, 7), 85, 30, PresetReverb.PRESET_PLATE, 45, -0.5f),
 
             // Акустика и атмосфера
-            EqPreset("Treble Boost (Кристальный верх)", "Акустика", listOf(0, 0, 0, 0, 1, 2, 4, 7, 9, 12), 10, 20, PresetReverb.PRESET_SMALLROOM, 90, -1.0f),
-            EqPreset("Vocal Booster (Чистый вокал)", "Акустика", listOf(-3, -2, -1, 3, 6, 6, 5, 2, 0, -1), 15, 20, PresetReverb.PRESET_SMALLROOM, 30, 0.0f),
-            EqPreset("Podcast / Speech (Речь и подкаст)", "Акустика", listOf(-5, -4, -1, 4, 7, 7, 5, 2, 0, -2), 0, 0, PresetReverb.PRESET_NONE, 10, 1.0f),
-            EqPreset("Live Concert (Концертная арена)", "Акустика", listOf(4, 3, 1, 0, 2, 3, 4, 5, 5, 6), 35, 60, PresetReverb.PRESET_LARGEHALL, 40, -0.5f),
-            EqPreset("Cathedral / Space (Собор и космос)", "Акустика", listOf(3, 2, 1, 0, 1, 2, 3, 4, 6, 7), 20, 75, PresetReverb.PRESET_LARGEROOM, 50, -1.0f),
-            EqPreset("Warm Analog (Тёплый ламповый звук)", "Акустика", listOf(5, 4, 4, 3, 2, 1, 0, -1, -2, -3), 40, 15, PresetReverb.PRESET_MEDIUMROOM, 15, 0.5f),
-            EqPreset("Lounge & Chillout (Лаунж отдых)", "Акустика", listOf(4, 3, 2, 2, 1, 1, 2, 3, 4, 4), 30, 35, PresetReverb.PRESET_MEDIUMROOM, 30, 0.0f),
-            EqPreset("Movie / Cinematic (Кино и фильмы)", "Акустика", listOf(8, 6, 3, 1, 0, 2, 4, 6, 7, 8), 65, 50, PresetReverb.PRESET_LARGEHALL, 50, -1.5f),
-            EqPreset("Gaming Dynamic (Игры и экшн)", "Акустика", listOf(8, 7, 3, -1, -2, 2, 5, 7, 8, 9), 70, 55, PresetReverb.PRESET_LARGEHALL, 65, -2.0f),
+            EqPreset("Treble Boost (Кристальный верх)", "Акустика", listOf(1, 1, 0, 0, 1, 2, 4, 7, 9, 12), 15, 20, PresetReverb.PRESET_SMALLROOM, 90, -0.5f),
+            EqPreset("Vocal Booster (Чистый вокал)", "Акустика", listOf(-2, -1, 0, 3, 6, 6, 5, 2, 0, -1), 15, 20, PresetReverb.PRESET_SMALLROOM, 35, 0.0f),
+            EqPreset("Podcast / Speech (Речь и подкаст)", "Акустика", listOf(-5, -4, -1, 4, 7, 7, 5, 2, 0, -2), 0, 0, PresetReverb.PRESET_NONE, 20, 1.0f),
+            EqPreset("Live Concert (Концертная арена)", "Акустика", listOf(5, 4, 2, 0, 2, 3, 4, 5, 5, 6), 40, 60, PresetReverb.PRESET_LARGEHALL, 45, -0.5f),
+            EqPreset("Cathedral / Space (Собор и космос)", "Акустика", listOf(4, 3, 1, 0, 1, 2, 3, 4, 6, 7), 25, 75, PresetReverb.PRESET_LARGEROOM, 50, -0.5f),
+            EqPreset("Warm Analog (Тёплый ламповый звук)", "Акустика", listOf(6, 5, 4, 3, 2, 1, 0, -1, -2, -3), 45, 15, PresetReverb.PRESET_MEDIUMROOM, 20, 0.5f),
+            EqPreset("Lounge & Chillout (Лаунж отдых)", "Акустика", listOf(5, 4, 2, 2, 1, 1, 2, 3, 4, 4), 35, 35, PresetReverb.PRESET_MEDIUMROOM, 35, 0.0f),
+            EqPreset("Movie / Cinematic (Кино и фильмы)", "Акустика", listOf(9, 7, 4, 1, 0, 2, 4, 6, 7, 8), 70, 50, PresetReverb.PRESET_LARGEHALL, 50, -0.8f),
+            EqPreset("Gaming Dynamic (Игры и экшн)", "Акустика", listOf(9, 7, 3, -1, -2, 2, 5, 7, 8, 9), 75, 55, PresetReverb.PRESET_LARGEHALL, 65, -0.8f),
 
             // Устройства
             EqPreset(
                 "Changan CS55Plus 2024", "Устройства",
-                listOf(-2, 5, 3, -2, -1, 1, 2, 3, 4, 4),
-                30, 0, PresetReverb.PRESET_NONE, 40, -2.5f,
+                listOf(5, 7, 5, -1, 0, 1, 2, 3, 4, 4),
+                60, 0, PresetReverb.PRESET_NONE, 45, -0.5f,
                 listOf(
-                    EqParametricBand(1, 65, 4.5f, 1.05f, "#EF4444"),
-                    EqParametricBand(2, 130, 2.5f, 1.20f, "#EAB308"),
-                    EqParametricBand(3, 250, -2.5f, 1.45f, "#10B981"),
+                    EqParametricBand(1, 65, 6.5f, 0.95f, "#EF4444"),
+                    EqParametricBand(2, 130, 4.0f, 1.15f, "#EAB308"),
+                    EqParametricBand(3, 250, -1.5f, 1.45f, "#10B981"),
                     EqParametricBand(4, 4200, 3.0f, 1.20f, "#06B6D4"),
                     EqParametricBand(5, 8500, 3.8f, 0.95f, "#A855F7")
                 )
             ),
-            EqPreset("In-Ear Earphones (Вакуумные затычки)", "Устройства", listOf(3, 2, -1, -1, 1, 2, 4, 5, 5, 6), 30, 35, PresetReverb.PRESET_SMALLROOM, 35, 0.0f),
-            EqPreset("Over-Ear Studio (Полноразмерные)", "Устройства", listOf(1, 2, 1, 0, 0, 1, 2, 3, 3, 4), 25, 25, PresetReverb.PRESET_SMALLROOM, 25, 0.0f),
-            EqPreset("Small Bluetooth Speaker (Портативная колонка)", "Устройства", listOf(6, 5, 3, 1, 2, 3, 4, 5, 4, 3), 40, 20, PresetReverb.PRESET_NONE, 30, 1.0f),
-            EqPreset("TWS Wireless Pods (TWS наушники)", "Устройства", listOf(4, 3, 0, 0, 2, 3, 4, 5, 5, 4), 35, 30, PresetReverb.PRESET_SMALLROOM, 40, 0.0f)
+            EqPreset("In-Ear Earphones (Вакуумные затычки)", "Устройства", listOf(4, 3, 0, -1, 1, 2, 4, 5, 5, 6), 35, 35, PresetReverb.PRESET_SMALLROOM, 40, 0.0f),
+            EqPreset("Over-Ear Studio (Полноразмерные)", "Устройства", listOf(3, 3, 1, 0, 0, 1, 2, 3, 3, 4), 30, 25, PresetReverb.PRESET_SMALLROOM, 30, 0.0f),
+            EqPreset("Small Bluetooth Speaker (Портативная колонка)", "Устройства", listOf(7, 6, 4, 1, 2, 3, 4, 5, 4, 3), 50, 20, PresetReverb.PRESET_NONE, 35, 1.0f),
+            EqPreset("TWS Wireless Pods (TWS наушники)", "Устройства", listOf(5, 4, 1, 0, 2, 3, 4, 5, 5, 4), 40, 30, PresetReverb.PRESET_SMALLROOM, 40, 0.0f)
         )
     }
 
@@ -168,19 +176,11 @@ class EqualizerManager(private var audioSessionId: Int) {
         }
     }
 
-    /**
-     * Registers player AudioSessionId with Android AudioEffect API.
-     * 1. Broadcasts AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION to Android OS.
-     * 2. Re-attaches Equalizer, BassBoost, Virtualizer to this session.
-     * 3. Initializes system-level AudioEffects on global session 0 so BassBoost and Virtualizer
-     *    apply across the entire Android system (YouTube, browser, apps, automotive IVI).
-     */
     fun registerAudioSessionId(newSessionId: Int, context: Context? = null): Boolean {
         if (context != null) {
             registeredContext = context.applicationContext
         }
 
-        // Unregister previous session if changing
         if (audioSessionId > 0 && audioSessionId != newSessionId && registeredContext != null) {
             try {
                 val closeIntent = Intent(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION).apply {
@@ -194,7 +194,6 @@ class EqualizerManager(private var audioSessionId: Int) {
         audioSessionId = newSessionId
         attachAudioSession(newSessionId)
 
-        // Broadcast ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION to Android Audio Framework
         if (registeredContext != null && newSessionId > 0) {
             try {
                 val openIntent = Intent(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION).apply {
@@ -208,17 +207,16 @@ class EqualizerManager(private var audioSessionId: Int) {
             }
         }
 
-        // Initialize system-level AudioEffect instances on global output mix (Session 0)
-        initSystemWideEffects()
+        if (manageGlobalSessionZero && audioSessionId != 0) {
+            initSystemWideEffects()
+        }
         return true
     }
 
-    /** Overloaded convenience method for registerAudioSessionId */
     fun registerAudioSessionId(context: Context, newSessionId: Int): Boolean {
         return registerAudioSessionId(newSessionId, context)
     }
 
-    /** Unregisters AudioSessionId from Android AudioEffect framework */
     fun unregisterAudioSessionId(context: Context? = null) {
         val ctx = context?.applicationContext ?: registeredContext
         if (ctx != null && audioSessionId > 0) {
@@ -251,53 +249,56 @@ class EqualizerManager(private var audioSessionId: Int) {
         get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT &&
             isHardwareEffectSupported(AudioEffect.EFFECT_TYPE_LOUDNESS_ENHANCER)
 
+    val hasActiveHardwareEqualizer: Boolean
+        get() = equalizer != null || systemEqualizer != null
+
     private fun initSystemWideEffects() {
         if (!isSystemWideAudioEffectEnabled) return
         try {
             if (systemEqualizer == null && isHardwareEffectSupported(AudioEffect.EFFECT_TYPE_EQUALIZER)) {
-                systemEqualizer = Equalizer(0, 0).apply {
+                systemEqualizer = Equalizer(EFFECT_PRIORITY, 0).apply {
                     enabled = false
-                    enabled = isEnabled
                 }
             }
             if (systemBassBoost == null && isBassBoostSupportedByDevice) {
-                systemBassBoost = BassBoost(0, 0).apply {
+                systemBassBoost = BassBoost(EFFECT_PRIORITY, 0).apply {
                     enabled = false
                 }
             }
             if (systemVirtualizer == null && isVirtualizerSupportedByDevice) {
-                systemVirtualizer = Virtualizer(0, 0).apply {
+                systemVirtualizer = Virtualizer(EFFECT_PRIORITY, 0).apply {
                     enabled = false
                 }
             }
+            applyBandsToHardware()
+            systemEqualizer?.enabled = isEnabled
             applySystemBassBoost()
             applySystemVirtualizer()
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             // Handled safely if session 0 restricted on certain OEM ROMs
         }
     }
 
     private fun applySystemBassBoost() {
         if (!isSystemWideAudioEffectEnabled) return
-        val strength = (currentBassBoostPercent * 10).toShort()
+        val strength = (currentBassBoostPercent * 10).coerceIn(0, 1000).toShort()
         try {
             if (systemBassBoost?.strengthSupported == true) {
                 systemBassBoost?.setStrength(strength)
-                systemBassBoost?.enabled = isEnabled && currentBassBoostPercent > 0
             }
-        } catch (ignored: Exception) {}
+            systemBassBoost?.enabled = isEnabled && currentBassBoostPercent > 0
+        } catch (_: Exception) {}
     }
 
     private fun applySystemVirtualizer() {
         if (!isSystemWideAudioEffectEnabled) return
-        // Консервативное масштабирование (до 700 из 1000) для предотвращения искажений на разных ROM
         val strength = (currentVirtualizerPercent * 7).coerceIn(0, 700).toShort()
         try {
             if (systemVirtualizer?.strengthSupported == true) {
                 systemVirtualizer?.setStrength(strength)
-                systemVirtualizer?.enabled = isEnabled && currentVirtualizerPercent > 0
             }
-        } catch (ignored: Exception) {}
+            systemVirtualizer?.enabled = isEnabled && currentVirtualizerPercent > 0
+        } catch (_: Exception) {}
     }
 
     private fun initEffects() {
@@ -305,25 +306,40 @@ class EqualizerManager(private var audioSessionId: Int) {
             if (audioSessionId >= 0) {
                 if (isHardwareEffectSupported(AudioEffect.EFFECT_TYPE_EQUALIZER)) {
                     try {
-                        equalizer = Equalizer(0, audioSessionId).apply {
+                        equalizer = Equalizer(EFFECT_PRIORITY, audioSessionId).apply {
                             enabled = false
                         }
-                    } catch (_: Exception) {}
+                    } catch (_: Exception) {
+                        // Fallback с приоритетом 0, если OEM-прошивка отклоняет повышенный приоритет
+                        try {
+                            equalizer = Equalizer(0, audioSessionId).apply { enabled = false }
+                        } catch (_: Exception) {}
+                    }
                 }
                 if (isBassBoostSupportedByDevice) {
                     try {
-                        bassBoost = BassBoost(0, audioSessionId).apply {
+                        bassBoost = BassBoost(EFFECT_PRIORITY, audioSessionId).apply {
                             enabled = false
                             if (strengthSupported) {
-                                setStrength((currentBassBoostPercent * 10).toShort())
+                                setStrength((currentBassBoostPercent * 10).coerceIn(0, 1000).toShort())
                             }
                             enabled = isEnabled && currentBassBoostPercent > 0
                         }
-                    } catch (_: Exception) {}
+                    } catch (_: Exception) {
+                        try {
+                            bassBoost = BassBoost(0, audioSessionId).apply {
+                                enabled = false
+                                if (strengthSupported) {
+                                    setStrength((currentBassBoostPercent * 10).coerceIn(0, 1000).toShort())
+                                }
+                                enabled = isEnabled && currentBassBoostPercent > 0
+                            }
+                        } catch (_: Exception) {}
+                    }
                 }
                 if (isVirtualizerSupportedByDevice) {
                     try {
-                        virtualizer = Virtualizer(0, audioSessionId).apply {
+                        virtualizer = Virtualizer(EFFECT_PRIORITY, audioSessionId).apply {
                             enabled = false
                             if (strengthSupported) {
                                 setStrength((currentVirtualizerPercent * 7).coerceIn(0, 700).toShort())
@@ -334,10 +350,10 @@ class EqualizerManager(private var audioSessionId: Int) {
                 }
                 if (isHardwareEffectSupported(AudioEffect.EFFECT_TYPE_PRESET_REVERB)) {
                     try {
-                        presetReverb = PresetReverb(0, audioSessionId).apply {
+                        presetReverb = PresetReverb(EFFECT_PRIORITY, audioSessionId).apply {
                             enabled = false
-                            preset = PresetReverb.PRESET_NONE
-                            enabled = isEnabled
+                            preset = currentReverbPreset
+                            enabled = isEnabled && currentReverbPreset != PresetReverb.PRESET_NONE
                         }
                     } catch (_: Exception) {}
                 }
@@ -345,11 +361,11 @@ class EqualizerManager(private var audioSessionId: Int) {
                     try {
                         loudnessEnhancer = LoudnessEnhancer(audioSessionId).apply {
                             enabled = false
-                            enabled = isEnabled
                         }
                     } catch (_: Exception) {}
                 }
                 applyBandsToHardware()
+                applyLoudnessToHardware()
                 try {
                     equalizer?.enabled = isEnabled
                 } catch (_: Exception) {}
@@ -363,10 +379,10 @@ class EqualizerManager(private var audioSessionId: Int) {
         isEnabled = enabled
         try {
             equalizer?.enabled = enabled
-            bassBoost?.enabled = enabled
-            virtualizer?.enabled = enabled
-            presetReverb?.enabled = enabled
-            loudnessEnhancer?.enabled = enabled
+            bassBoost?.enabled = enabled && currentBassBoostPercent > 0
+            virtualizer?.enabled = enabled && currentVirtualizerPercent > 0
+            presetReverb?.enabled = enabled && currentReverbPreset != PresetReverb.PRESET_NONE
+            loudnessEnhancer?.enabled = enabled && computeEffectiveLoudnessMb() != 0
             systemEqualizer?.enabled = enabled
             systemBassBoost?.enabled = enabled && currentBassBoostPercent > 0
             systemVirtualizer?.enabled = enabled && currentVirtualizerPercent > 0
@@ -395,64 +411,136 @@ class EqualizerManager(private var audioSessionId: Int) {
                 currentBands[index] = level
             }
         }
-        currentBassBoostPercent = preset.bassBoost
+        currentBassBoostPercent = preset.bassBoost.coerceIn(0, 100)
+        currentTreblePercent = preset.treble.coerceIn(0, 100)
+        currentVirtualizerPercent = preset.virtualizer.coerceIn(0, 100)
+        preampDb = preset.preampDb.coerceIn(-12f, 12f)
+        currentReverbPreset = preset.reverb
+        setBassBoostStrength(currentBassBoostPercent)
+        setVirtualizerStrength(currentVirtualizerPercent)
+        setReverb(currentReverbPreset)
         applyBandsToHardware()
-        setBassBoostStrength(preset.bassBoost)
-        setVirtualizerStrength(preset.virtualizer)
-        setReverb(preset.reverb)
+        applyLoudnessToHardware()
         return preset
+    }
+
+    /**
+     * Синхронно применяет полное состояние эквалайзера (используется и во ViewModel, и в GlobalEqualizerService).
+     */
+    fun applyFullState(
+        enabled: Boolean,
+        bands: List<Int>,
+        bassBoostPercent: Int,
+        treblePercent: Int,
+        virtualizerPercent: Int,
+        loudnessMb: Int,
+        reverbPreset: Short,
+        preamp: Float
+    ) {
+        isEnabled = enabled
+        for (i in 0 until minOf(10, bands.size)) {
+            currentBands[i] = bands[i].coerceIn(-15, 15)
+        }
+        currentBassBoostPercent = bassBoostPercent.coerceIn(0, 100)
+        currentTreblePercent = treblePercent.coerceIn(0, 100)
+        currentVirtualizerPercent = virtualizerPercent.coerceIn(0, 100)
+        currentLoudnessMb = loudnessMb.coerceIn(-1500, 1500)
+        currentReverbPreset = reverbPreset
+        preampDb = preamp.coerceIn(-12f, 12f)
+
+        applyBandsToHardware()
+        setBassBoostStrength(currentBassBoostPercent)
+        setVirtualizerStrength(currentVirtualizerPercent)
+        setReverb(currentReverbPreset)
+        applyLoudnessToHardware()
+        setEnabled(enabled)
     }
 
     fun setBassBoostStrength(percent: Int) {
         currentBassBoostPercent = percent.coerceIn(0, 100)
-        // Scaled strength: avoids exceeding digital ceiling
-        val strength = (currentBassBoostPercent * 10).toShort()
+        val strength = (currentBassBoostPercent * 10).coerceIn(0, 1000).toShort()
         try {
             if (bassBoost?.strengthSupported == true) {
                 bassBoost?.setStrength(strength)
             }
+            // КРИТИЧЕСКИЙ ФИКС: ранее enabled оставался false после старта с 0% или reset()!
+            bassBoost?.enabled = isEnabled && currentBassBoostPercent > 0
         } catch (e: Exception) {
             e.printStackTrace()
         }
         applySystemBassBoost()
-        // Update hardware bands with dynamic anti-pumping headroom
         applyBandsToHardware()
+    }
+
+    fun setTrebleStrength(percent: Int) {
+        currentTreblePercent = percent.coerceIn(0, 100)
+        applyBandsToHardware()
+    }
+
+    fun setPreampDb(db: Float) {
+        preampDb = db.coerceIn(-12f, 12f)
+        applyLoudnessToHardware()
     }
 
     fun setVirtualizerStrength(percent: Int) {
         currentVirtualizerPercent = percent.coerceIn(0, 100)
-        val strength = (currentVirtualizerPercent * 10).toShort()
+        val strength = (currentVirtualizerPercent * 7).coerceIn(0, 700).toShort()
         try {
             if (virtualizer?.strengthSupported == true) {
                 virtualizer?.setStrength(strength)
             }
+            virtualizer?.enabled = isEnabled && currentVirtualizerPercent > 0
         } catch (e: Exception) {
             e.printStackTrace()
         }
         applySystemVirtualizer()
     }
 
-    fun setLoudnessGain(gainDb: Int) {
+    fun setLoudnessGain(gainMbOrDb: Int) {
+        // UI слайдер передаёт mB (0..1000), но поддерживаем и dB (-15..15) для совместимости
+        currentLoudnessMb = if (gainMbOrDb in -15..15 && gainMbOrDb != 0) {
+            gainMbOrDb * 100
+        } else {
+            gainMbOrDb.coerceIn(-1500, 1500)
+        }
+        applyLoudnessToHardware()
+    }
+
+    private fun computeEffectiveLoudnessMb(): Int {
+        // Учитываем ручной слайдер Loudness + положительный Preamp (полезно для Session 0 / внешних приложений)
+        val preampBonusMb = if (preampDb > 0f) (preampDb * 80f).toInt() else 0
+        return (currentLoudnessMb + preampBonusMb).coerceIn(-1500, 1500)
+    }
+
+    private fun applyLoudnessToHardware() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
             try {
-                val mB = (gainDb.coerceIn(-15, 15) * 100)
-                loudnessEnhancer?.setTargetGain(mB)
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
+                val targetMb = computeEffectiveLoudnessMb()
+                loudnessEnhancer?.setTargetGain(targetMb)
+                loudnessEnhancer?.enabled = isEnabled && targetMb != 0
+            } catch (_: Exception) {}
         }
     }
 
     fun setReverb(preset: Short) {
+        currentReverbPreset = preset
         try {
             presetReverb?.preset = preset
+            presetReverb?.enabled = isEnabled && preset != PresetReverb.PRESET_NONE
         } catch (e: Exception) {
             e.printStackTrace()
         }
     }
 
     private fun applyBandsToHardware() {
-        val eq = equalizer ?: return
+        applyBandsToSingleEqualizer(equalizer)
+        if (isSystemWideAudioEffectEnabled) {
+            applyBandsToSingleEqualizer(systemEqualizer)
+        }
+    }
+
+    private fun applyBandsToSingleEqualizer(eq: Equalizer?) {
+        if (eq == null) return
         try {
             val hwBands = eq.numberOfBands.toInt()
             val bandRange = eq.bandLevelRange ?: return
@@ -460,16 +548,21 @@ class EqualizerManager(private var audioSessionId: Int) {
             val minLevel = bandRange[0]
             val maxLevel = bandRange[1]
 
-            // Dynamic Anti-Pumping Headroom:
-            // When user boosts bass or EQ frequencies high, Android's DRC Limiter ducks overall volume.
-            // We calculate peak boost and apply smooth pre-cut headroom to prevent limiter ducking.
+            // Щадящая защита от клиппинга: НЕ «съедаем» бас агрессивным pre-cut (ранее резало до -6 dB!)
             val maxBandGain = currentBands.maxOrNull() ?: 0
-            val bassImpact = (currentBassBoostPercent * 0.08f).toInt()
-            val peakBoost = kotlin.math.max(maxBandGain, bassImpact)
-            val headroomOffsetDb = if (peakBoost > 0) -(peakBoost * 0.45f).toInt() else 0
+            val headroomOffsetDb = if (maxBandGain > 11) -((maxBandGain - 11) * 0.35f) else 0f
+
+            // Дополнительное НЧ-усиление через аппаратный EQ (до +4.5 dB на полосах <= 160 Гц),
+            // чтобы бас был глубоким и мощным даже на ГУ Android 9 со слабым/отсутствующим BassBoost
+            val hardwareBassExtraDb = (currentBassBoostPercent / 100f) * 4.5f
+            val hardwareTrebleDeltaDb = if (currentTreblePercent >= 30) {
+                ((currentTreblePercent - 30) / 70f) * 3.5f
+            } else {
+                ((currentTreblePercent - 30) / 30f) * 2.5f
+            }
 
             for (i in 0 until hwBands) {
-                val centerFreqHz = eq.getCenterFreq(i.toShort()) / 1000
+                val centerFreqHz = (eq.getCenterFreq(i.toShort()) / 1000).coerceAtLeast(20)
 
                 // Logarithmic octave-weighted band interpolation across 10 virtual frequencies
                 var totalWeight = 0f
@@ -477,32 +570,28 @@ class EqualizerManager(private var audioSessionId: Int) {
                 for (vIdx in centerFrequencies.indices) {
                     val vFreq = centerFrequencies[vIdx]
                     val octDistance = kotlin.math.abs(kotlin.math.ln(vFreq.toDouble() / centerFreqHz.toDouble()) / kotlin.math.ln(2.0))
-                    if (octDistance < 1.4) {
-                        val weight = (1.4 - octDistance).toFloat()
+                    if (octDistance < 1.35) {
+                        val weight = (1.35 - octDistance).toFloat()
                         weightedGainSum += currentBands[vIdx] * weight
                         totalWeight += weight
                     }
                 }
 
-                val interpolatedGain = if (totalWeight > 0f) weightedGainSum / totalWeight else 0f
+                var interpolatedGain = if (totalWeight > 0f) weightedGainSum / totalWeight else 0f
+                if (centerFreqHz <= 160) {
+                    // Полный НЧ-вес на самых нижних полосах (31–160 Гц)
+                    val bassWeight = if (centerFreqHz <= 80) 1.0f else 0.65f
+                    interpolatedGain += hardwareBassExtraDb * bassWeight
+                } else if (centerFreqHz >= 6000) {
+                    interpolatedGain += hardwareTrebleDeltaDb
+                }
+
                 val finalLevelDb = (interpolatedGain + headroomOffsetDb).coerceIn(-15f, 15f)
                 val hwLevel = ((finalLevelDb / 15f) * maxLevel).toInt().coerceIn(minLevel.toInt(), maxLevel.toInt())
 
                 try {
                     eq.setBandLevel(i.toShort(), hwLevel.toShort())
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                }
-            }
-
-            // Soft-clipping RMS makeup gain via LoudnessEnhancer
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
-                try {
-                    val makeupGainMb = if (peakBoost > 0) (peakBoost * 22).coerceIn(0, 350) else 0
-                    loudnessEnhancer?.setTargetGain(makeupGainMb)
-                } catch (e: Exception) {
-                    // Ignore
-                }
+                } catch (_: Exception) {}
             }
         } catch (e: Exception) {
             e.printStackTrace()
@@ -513,15 +602,16 @@ class EqualizerManager(private var audioSessionId: Int) {
         for (i in currentBands.indices) {
             currentBands[i] = 0
         }
-        applyBandsToHardware()
+        preampDb = 0.0f
+        currentTreblePercent = 30
         setBassBoostStrength(0)
         setVirtualizerStrength(0)
         setLoudnessGain(0)
         setReverb(PresetReverb.PRESET_NONE)
+        applyBandsToHardware()
     }
 
     fun release() {
-        // Строгий порядок освобождения: сначала enabled = false, затем release()
         try {
             equalizer?.run { try { enabled = false } catch (_: Exception) {}; release() }
             bassBoost?.run { try { enabled = false } catch (_: Exception) {}; release() }
@@ -531,7 +621,7 @@ class EqualizerManager(private var audioSessionId: Int) {
                 systemEqualizer?.run { try { enabled = false } catch (_: Exception) {}; release() }
                 systemBassBoost?.run { try { enabled = false } catch (_: Exception) {}; release() }
                 systemVirtualizer?.run { try { enabled = false } catch (_: Exception) {}; release() }
-            } catch (ignored: Exception) {}
+            } catch (_: Exception) {}
             systemEqualizer = null
             systemBassBoost = null
             systemVirtualizer = null

@@ -67,6 +67,7 @@ fun MainPlayerScreen(
     onSelectFolder: (String?) -> Unit = {},
     onPlayFolder: (String) -> Unit = {},
     onOpenCreatePlaylist: () -> Unit = {},
+    onOpenCreatePlaylistWithSong: (Song) -> Unit = {},
     onCloseCreatePlaylist: () -> Unit = {},
     onCreatePlaylist: (String, String, String) -> Unit = { _, _, _ -> },
     onOpenAddToPlaylist: (Song) -> Unit = {},
@@ -159,7 +160,10 @@ fun MainPlayerScreen(
     onDownloadAndInstallUpdate: () -> Unit = {},
     onDismissUpdateDialog: () -> Unit = {},
     onSaveDiagnosticLog: () -> Unit = {},
-    onDownloadYandexTrack: (Song) -> Unit = {}
+    onDownloadYandexTrack: (Song) -> Unit = {},
+    onToggleGlobalEqForExternal: (Boolean) -> Unit = {},
+    onNavigateBack: () -> Unit = {},
+    onNavigateHome: () -> Unit = {}
 ) {
     val bgBrush = Brush.verticalGradient(
         listOf(ColorDarkBgTop, ColorDarkBgMid, ColorDarkBgBottom)
@@ -179,13 +183,19 @@ fun MainPlayerScreen(
             topBar = {
                 TopTabsBar(
                     activeTab = uiState.activeTab,
+                    canNavigateBack = uiState.activeTab != 0 ||
+                        uiState.selectedFolder != null ||
+                        uiState.selectedPlaylistId != null ||
+                        com.tohsoft.music.BuildConfig.IS_CAR_EDITION,
                     accounts = uiState.streamingAccounts,
                     activeAccountId = uiState.activeAccountId,
                     onTabSelected = onTabSelected,
                     onSelectActiveAccount = onSelectActiveAccount,
                     onOpenAccountsModal = onOpenAccountsModal,
                     onOpenYandexModal = onOpenYandexModal,
-                    onOpenEqualizer = onOpenEqualizer
+                    onOpenEqualizer = onOpenEqualizer,
+                    onNavigateBack = onNavigateBack,
+                    onNavigateHome = onNavigateHome
                 )
             },
             bottomBar = {
@@ -290,7 +300,8 @@ fun MainPlayerScreen(
                             onSetStreamCacheLimit = onSetStreamCacheLimit,
                             onClearStreamCache = onClearStreamCache,
                             onCheckForUpdate = onCheckForUpdate,
-                            onSaveDiagnosticLog = onSaveDiagnosticLog
+                            onSaveDiagnosticLog = onSaveDiagnosticLog,
+                            onToggleGlobalEqForExternal = onToggleGlobalEqForExternal
                         )
                     }
                 }
@@ -317,6 +328,7 @@ fun MainPlayerScreen(
                     isSearchingCover = uiState.isSearchingCover,
                     coverSearchMessage = uiState.coverSearchMessage,
                     onClose = onCloseFullPlayer,
+                    onGoHome = onNavigateHome,
                     onTogglePlayPause = onTogglePlayPause,
                     onNext = onNext,
                     onPrev = onPrev,
@@ -357,8 +369,12 @@ fun MainPlayerScreen(
                 trebleLevel = uiState.trebleLevel,
                 currentSongTitle = uiState.currentSong?.title ?: "MP3 Player Pro",
                 currentSongGenre = uiState.currentSong?.genre ?: "Все",
+                isGlobalEqForExternalEnabled = uiState.isGlobalEqForExternalEnabled,
+                globalEqStatusText = uiState.globalEqStatusText,
                 onClose = onCloseEqualizer,
+                onGoHome = onNavigateHome,
                 onToggleEnabled = onToggleEq,
+                onToggleGlobalEqForExternal = onToggleGlobalEqForExternal,
                 onSelectPreset = onSelectEqPreset,
                 onBandChange = onEqBandChange,
                 onBassBoostChange = onBassBoostChange,
@@ -384,14 +400,15 @@ fun MainPlayerScreen(
 
         // Add to Playlist Dialog
         if (uiState.isAddToPlaylistOpen && uiState.songToAddToPlaylist != null) {
+            val songForPlaylist = uiState.songToAddToPlaylist
             AddToPlaylistDialog(
-                song = uiState.songToAddToPlaylist,
+                song = songForPlaylist,
                 playlists = uiState.userPlaylists,
                 onDismiss = onCloseAddToPlaylist,
                 onAddToPlaylist = onAddSongToPlaylist,
                 onOpenCreatePlaylist = {
                     onCloseAddToPlaylist()
-                    onOpenCreatePlaylist()
+                    onOpenCreatePlaylistWithSong(songForPlaylist)
                 }
             )
         }
@@ -409,14 +426,19 @@ fun MainPlayerScreen(
 
         // Song Context Menu Bottom Sheet
         if (uiState.isSongMenuOpen && uiState.selectedSongForMenu != null) {
+            val menuSong = uiState.selectedSongForMenu
             SongContextMenuModal(
-                song = uiState.selectedSongForMenu,
+                song = menuSong,
                 onDismiss = onCloseSongMenu,
-                onPlay = { onSongClick(uiState.selectedSongForMenu); onCloseSongMenu() },
+                onPlay = { onSongClick(menuSong); onCloseSongMenu() },
+                onAddToPlaylist = {
+                    onCloseSongMenu()
+                    onOpenAddToPlaylist(menuSong)
+                },
                 onOpenEqualizer = { onOpenEqualizer(); onCloseSongMenu() },
                 onSearchCover = { onSearchCover(); onCloseSongMenu() },
-                onProperties = { onPropertiesClick(uiState.selectedSongForMenu); onCloseSongMenu() },
-                onDownloadTrack = { onDownloadYandexTrack(uiState.selectedSongForMenu); onCloseSongMenu() },
+                onProperties = { onPropertiesClick(menuSong); onCloseSongMenu() },
+                onDownloadTrack = { onDownloadYandexTrack(menuSong); onCloseSongMenu() },
                 onDelete = onPromptDeleteSong
             )
         }
@@ -590,13 +612,16 @@ fun MainPlayerScreen(
 @Composable
 fun TopTabsBar(
     activeTab: Int,
+    canNavigateBack: Boolean = false,
     accounts: List<StreamingAccount> = emptyList(),
     activeAccountId: String? = null,
     onTabSelected: (Int) -> Unit,
     onSelectActiveAccount: (String?) -> Unit = {},
     onOpenAccountsModal: () -> Unit = {},
     onOpenYandexModal: () -> Unit,
-    onOpenEqualizer: () -> Unit
+    onOpenEqualizer: () -> Unit,
+    onNavigateBack: () -> Unit = {},
+    onNavigateHome: () -> Unit = {}
 ) {
     val accountsCount = accounts.size
     val hasActiveAccount = activeAccountId != null
@@ -605,28 +630,65 @@ fun TopTabsBar(
         modifier = Modifier.fillMaxWidth().statusBarsPadding()
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Верхняя полоса: брендинг плеера и быстрые ярлыки (отделены от вкладок)
+            // Верхняя полоса: навигация для ГУ (← и ⌂), брендинг плеера и быстрые ярлыки
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f, fill = false)
+                ) {
+                    if (canNavigateBack) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0x22FFFFFF),
+                            border = BorderStroke(1.dp, Color(0x38FFFFFF)),
+                            modifier = Modifier.clickable { onNavigateBack() }
+                        ) {
+                            Text(
+                                text = "←",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 18.sp,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(5.dp))
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0x2200C996),
+                        border = BorderStroke(1.dp, Color(0x5500C996)),
+                        modifier = Modifier.clickable { onNavigateHome() }
+                    ) {
+                        Text(
+                            text = "⌂",
+                            color = ColorTurquoise,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 17.sp,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "MP3 PLAYER",
+                        text = "MP3",
                         color = Color.White,
                         fontWeight = FontWeight.Black,
-                        fontSize = 15.sp,
-                        letterSpacing = 0.5.sp
+                        fontSize = 14.sp,
+                        letterSpacing = 0.5.sp,
+                        maxLines = 1
                     )
-                    Spacer(Modifier.width(5.dp))
+                    Spacer(Modifier.width(4.dp))
                     Text(
                         text = "PRO",
                         color = ColorTurquoise,
                         fontWeight = FontWeight.Black,
-                        fontSize = 15.sp
+                        fontSize = 14.sp,
+                        maxLines = 1
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1453,6 +1515,7 @@ fun FullPlayerScreen(
     isSearchingCover: Boolean,
     coverSearchMessage: String,
     onClose: () -> Unit,
+    onGoHome: () -> Unit = {},
     onTogglePlayPause: () -> Unit,
     onNext: () -> Unit,
     onPrev: () -> Unit,
@@ -1496,8 +1559,38 @@ fun FullPlayerScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
-                Text("←", color = Color.White, fontSize = 22.sp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0x22FFFFFF),
+                    border = BorderStroke(1.dp, Color(0x33FFFFFF)),
+                    modifier = Modifier.clickable { onClose() }
+                ) {
+                    Text(
+                        text = "←",
+                        color = Color.White,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0x2200C996),
+                    border = BorderStroke(1.dp, Color(0x5500C996)),
+                    modifier = Modifier.clickable { onGoHome() }
+                ) {
+                    Text(
+                        text = "⌂",
+                        color = ColorTurquoise,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                    )
+                }
             }
 
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1857,7 +1950,8 @@ fun SettingsTabContent(
     onSetStreamCacheLimit: (Int) -> Unit = {},
     onClearStreamCache: () -> Unit = {},
     onCheckForUpdate: () -> Unit = {},
-    onSaveDiagnosticLog: () -> Unit = {}
+    onSaveDiagnosticLog: () -> Unit = {},
+    onToggleGlobalEqForExternal: (Boolean) -> Unit = {}
 ) {
     Column(
         modifier = Modifier
@@ -2087,6 +2181,66 @@ fun SettingsTabContent(
             }
         }
 
+        // SYSTEM EQUALIZER FOR EXTERNAL APPS (YANDEX NAVIGATOR / YANDEX MUSIC ON CAR HU)
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF101D33)),
+            border = BorderStroke(
+                1.dp,
+                if (uiState.isGlobalEqForExternalEnabled) ColorTurquoise.copy(alpha = 0.65f) else Color(0x33FFFFFF)
+            )
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .background(
+                            if (uiState.isGlobalEqForExternalEnabled) Color(0x3300C996) else Color(0x22FFFFFF),
+                            CircleShape
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("🎚️", fontSize = 19.sp)
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Системный EQ для Я.Навигатора и Я.Музыки",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
+                    Text(
+                        text = if (uiState.isGlobalEqForExternalEnabled) {
+                            "🟢 ${uiState.globalEqStatusText}"
+                        } else {
+                            "Включите для обработки звука сторонних приложений ГУ (Session 0)"
+                        },
+                        color = if (uiState.isGlobalEqForExternalEnabled) ColorTurquoise else ColorTextMuted,
+                        fontSize = 11.sp
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Switch(
+                    checked = uiState.isGlobalEqForExternalEnabled,
+                    onCheckedChange = onToggleGlobalEqForExternal,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = ColorTurquoise,
+                        uncheckedTrackColor = Color(0x33FFFFFF)
+                    )
+                )
+            }
+        }
+
         // DYNAMIC ISLAND CAMERA FROG OVERLAY CARD
         Card(
             modifier = Modifier
@@ -2182,14 +2336,16 @@ fun SettingsTabContent(
             }
         }
 
-        // SMART DISK CACHE FOR STREAMING (1–2 GB)
+        // SMART DISK CACHE FOR STREAMING (CAR EDITION STRICT ANTI-BRICK LIMITS vs STANDARD)
+        val isCarEdition = com.tohsoft.music.BuildConfig.IS_CAR_EDITION
+        val selectableCacheLimits = com.tohsoft.music.audio.StreamCacheManager.SELECTABLE_LIMITS_MB
         Card(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(vertical = 6.dp),
             shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = Color(0xFF111B2E)),
-            border = BorderStroke(1.dp, Color(0x4400C996))
+            border = BorderStroke(1.dp, if (isCarEdition) Color(0x66F59E0B) else Color(0x4400C996))
         ) {
             Column(modifier = Modifier.padding(14.dp)) {
                 Row(
@@ -2198,15 +2354,32 @@ fun SettingsTabContent(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        Text("💾", fontSize = 18.sp)
+                        Text(if (isCarEdition) "🛡️" else "💾", fontSize = 18.sp)
                         Spacer(Modifier.width(10.dp))
                         Column {
-                            Text("Умный дисковый кэш стриминга", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                             Text(
-                                text = "Занято: ${uiState.streamCacheUsedMb} МБ из ${String.format("%.1f", uiState.streamCacheLimitMb / 1024f)} ГБ • предзагрузка треков на трассе",
-                                color = ColorTurquoise,
+                                text = if (isCarEdition) "Экономный кэш ГУ (защита памяти)" else "Умный дисковый кэш стриминга",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
+                            )
+                            val limitLabel = com.tohsoft.music.audio.StreamCacheManager.formatCacheSizeMb(uiState.streamCacheLimitMb)
+                            Text(
+                                text = if (isCarEdition) {
+                                    "Стрим: ${uiState.streamCacheUsedMb} МБ / $limitLabel • Весь кэш: ${uiState.totalCacheUsedMb} МБ (обложки ≤ 22 МБ)"
+                                } else {
+                                    "Занято: ${uiState.streamCacheUsedMb} МБ из $limitLabel • предзагрузка треков на трассе"
+                                },
+                                color = if (isCarEdition) Color(0xFFFCD34D) else ColorTurquoise,
                                 fontSize = 11.sp
                             )
+                            if (isCarEdition && uiState.availableStorageMb >= 0L) {
+                                Text(
+                                    text = "Свободно на ГУ: ${uiState.availableStorageMb} МБ • Автоочистка при < 300 МБ",
+                                    color = if (uiState.availableStorageMb < 512L) Color(0xFFFCA5A5) else ColorTextMuted,
+                                    fontSize = 10.sp
+                                )
+                            }
                         }
                     }
                 }
@@ -2215,7 +2388,8 @@ fun SettingsTabContent(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    listOf(1024 to "1 ГБ", 1536 to "1.5 ГБ", 2048 to "2 ГБ").forEach { (mb, label) ->
+                    selectableCacheLimits.forEach { mb ->
+                        val label = com.tohsoft.music.audio.StreamCacheManager.formatCacheSizeMb(mb)
                         val selected = uiState.streamCacheLimitMb == mb
                         Surface(
                             shape = RoundedCornerShape(10.dp),
@@ -2670,6 +2844,7 @@ fun SongContextMenuModal(
     song: Song,
     onDismiss: () -> Unit,
     onPlay: () -> Unit,
+    onAddToPlaylist: () -> Unit = {},
     onOpenEqualizer: () -> Unit,
     onSearchCover: () -> Unit,
     onProperties: () -> Unit,
@@ -2688,6 +2863,7 @@ fun SongContextMenuModal(
                 .navigationBarsPadding()
         ) {
             MenuItem(icon = "▶", title = "Играть", onClick = onPlay)
+            MenuItem(icon = "📋", title = "Добавить в плейлист...", onClick = onAddToPlaylist)
             if (isOnlineYandex) {
                 MenuItem(
                     icon = "⬇",
@@ -2697,7 +2873,6 @@ fun SongContextMenuModal(
             }
             MenuItem(icon = "🔍", title = "Найти HD обложку онлайн", onClick = onSearchCover)
             MenuItem(icon = "🎚", title = "Звуковые эффекты и эквалайзер", onClick = onOpenEqualizer)
-            MenuItem(icon = "➕", title = "Добавить в очередь", onClick = onDismiss)
             MenuItem(icon = "ℹ", title = "Свойства трека", onClick = onProperties)
             MenuItem(icon = "🗑", title = "Удалить трек из плеера", textColor = Color(0xFFEF4444), onClick = { onDelete(song); onDismiss() })
         }
@@ -2720,7 +2895,7 @@ fun MenuItem(icon: String, title: String, textColor: Color = Color.White, onClic
             Text(icon, color = ColorTurquoise, fontSize = 14.sp)
         }
         Spacer(Modifier.width(14.dp))
-        Text(title, color = Color.White, fontSize = 15.sp)
+        Text(title, color = textColor, fontSize = 15.sp)
     }
 }
 
@@ -4108,15 +4283,15 @@ fun AddToPlaylistDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         AsyncImage(
-                            model = song.coverUrl,
+                            model = song.coverUrl ?: song.albumArtUri,
                             contentDescription = null,
                             modifier = Modifier.size(36.dp).clip(RoundedCornerShape(6.dp)),
                             contentScale = ContentScale.Crop
                         )
                         Spacer(Modifier.width(8.dp))
                         Column {
-                            Text(song.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
-                            Text(song.artist, color = ColorTextMuted, fontSize = 10.sp, maxLines = 1)
+                            Text(song.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(song.artist, color = ColorTextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -4126,32 +4301,49 @@ fun AddToPlaylistDialog(
                 Text("Выберите плейлист:", color = ColorTextMuted, fontSize = 11.sp)
                 Spacer(Modifier.height(6.dp))
 
-                LazyColumn(
-                    modifier = Modifier.heightIn(max = 240.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    items(playlists) { pl ->
-                        val isAlreadyIn = pl.songIds.contains(song.id)
-                        Surface(
-                            color = Color(0x22FFFFFF),
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, if (isAlreadyIn) ColorTurquoise else Color(0x11FFFFFF)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onAddToPlaylist(pl.id, song.id) }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                if (playlists.isEmpty()) {
+                    Text(
+                        text = "Плейлистов пока нет — создайте первый ниже, трек добавится в него автоматически.",
+                        color = ColorTextMuted,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 240.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(playlists) { pl ->
+                            val isAlreadyIn = pl.songIds.contains(song.id)
+                            Surface(
+                                color = Color(0x22FFFFFF),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, if (isAlreadyIn) ColorTurquoise else Color(0x11FFFFFF)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onAddToPlaylist(pl.id, song.id) }
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(pl.icon, fontSize = 18.sp)
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(pl.name, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                                }
-                                if (isAlreadyIn) {
-                                    Text("✓ В списке", color = ColorTurquoise, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(pl.icon, fontSize = 18.sp)
+                                        Spacer(Modifier.width(8.dp))
+                                        Column {
+                                            Text(pl.name, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text("${pl.songIds.size} трек.", color = ColorTextMuted, fontSize = 10.sp)
+                                        }
+                                    }
+                                    if (isAlreadyIn) {
+                                        Text("✓ В списке", color = ColorTurquoise, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    } else {
+                                        Text("➕", color = ColorTurquoise, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                    }
                                 }
                             }
                         }
