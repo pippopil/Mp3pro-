@@ -25,13 +25,9 @@ class MP3PlayerApp : Application(), ImageLoaderFactory {
         CrashLogger.install(this)
         runStartupCrashLoopGuard()
         createNotificationChannel()
-        // Автоматическая защита памяти ГУ — запускаем с задержкой, чтобы не конфликтовать с инициализацией SimpleCache при старте
+        // Автоматическая защита памяти ГУ — ждём полного установления MediaSession перед обходом диска/кэша
         thread(start = true, isDaemon = true, name = "CarStorageGuard") {
-            try {
-                Thread.sleep(5_000L)
-            } catch (_: InterruptedException) {
-                return@thread
-            }
+            com.tohsoft.music.util.CarStartupCoordinator.waitForMediaSessionBlockingForGuard()
             StreamCacheManager.enforceCarStorageSafety(this)
         }
     }

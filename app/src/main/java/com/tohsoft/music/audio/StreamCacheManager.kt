@@ -247,9 +247,8 @@ object StreamCacheManager {
     }
 
     @Synchronized
-    fun buildCacheDataSourceFactory(context: Context): DataSource.Factory {
+    private fun buildResolvedCacheDataSourceFactory(appCtx: Context): DataSource.Factory {
         cacheDataSourceFactory?.let { return it }
-        val appCtx = context.applicationContext
         val httpFactory = DefaultHttpDataSource.Factory()
             .setUserAgent("MP3PlayerPro-Android/${BuildConfig.VERSION_NAME}")
             .setAllowCrossProtocolRedirects(true)
@@ -262,6 +261,30 @@ object StreamCacheManager {
             .setUpstreamDataSourceFactory(upstreamFactory)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
             .also { cacheDataSourceFactory = it }
+    }
+
+    /**
+     * В Car-версии возвращает ленивую фабрику DataSource.Factory, чтобы SimpleCache (SQLite + диск)
+     * НЕ открывался синхронно на Main Thread при создании ViewModel/ExoPlayer до установления MediaSession.
+     */
+    fun buildCacheDataSourceFactory(context: Context): DataSource.Factory {
+        val appCtx = context.applicationContext
+        if (BuildConfig.IS_CAR_EDITION) {
+            return DataSource.Factory {
+                buildResolvedCacheDataSourceFactory(appCtx).createDataSource()
+            }
+        }
+        return buildResolvedCacheDataSourceFactory(appCtx)
+    }
+
+    /**
+     * Фоновый прогрев SimpleCache после установления MediaSession (вызывается на Dispatchers.IO).
+     */
+    fun warmUpCacheIfNeeded(context: Context) {
+        try {
+            buildResolvedCacheDataSourceFactory(context.applicationContext)
+        } catch (_: Throwable) {
+        }
     }
 
     fun cacheKeyForSong(song: Song): String? {

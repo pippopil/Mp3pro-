@@ -179,9 +179,15 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         if (!BuildConfig.IS_CAR_EDITION) {
             sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
             accelerometer = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+            checkAndRequestPermissions()
+        } else {
+            // На автомобильных ГУ откладываем проверку разрешений на следующий кадр после установления MediaSession
+            window.decorView.post {
+                if (!isFinishing && !isDestroyed) {
+                    checkAndRequestPermissions()
+                }
+            }
         }
-
-        checkAndRequestPermissions()
 
         val filter = IntentFilter().apply {
             addAction(MusicPlaybackService.ACTION_APP_SHUTDOWN)
@@ -715,6 +721,9 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             isActive = true
         }
         carMediaSession = session
+        // Сигнализируем координатору запуска ГУ, что MediaSession полностью создана и активна —
+        // теперь можно безопасно запускать отложенную тяжёлую инициализацию (БД, кэш, сканирование, KeyStore)
+        com.tohsoft.music.util.CarStartupCoordinator.markActivityMediaSessionReady()
 
         lifecycleScope.launch {
             viewModel.uiState.collect { state ->

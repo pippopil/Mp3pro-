@@ -207,22 +207,27 @@ enum class RepeatMode {
 class MusicPlayerViewModel(application: Application) : AndroidViewModel(application) {
 
     private val prefs: SharedPreferences = application.getSharedPreferences("mp3_player_pro_prefs", Context.MODE_PRIVATE)
-    private val repository = MusicRepository(application)
-    private val trackDatabase = TrackDatabase(application)
-    private val streamingAccountRepo = StreamingAccountRepository(application)
-    private val coverArtRepository = CoverArtRepository(application)
-    private val yandexRepository = YandexMusicRepository()
-    private val appUpdateManager = AppUpdateManager()
-    private val yandexSecurePrefs = com.tohsoft.music.data.security.SecureTokenStorage.getEncryptedPrefs(
-        application,
-        "mp3pro_yandex_secure_token"
-    )
+    // Ленивая инициализация тяжёлых репозиториев, SQLite и Tink EncryptedSharedPreferences,
+    // чтобы конструктор ViewModel не блокировал Main Thread на ГУ до установления MediaSession
+    private val repository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { MusicRepository(application) }
+    private val trackDatabase by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { TrackDatabase(application) }
+    private val streamingAccountRepo by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { StreamingAccountRepository(application) }
+    private val coverArtRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { CoverArtRepository(application) }
+    private val yandexRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { YandexMusicRepository() }
+    private val appUpdateManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { AppUpdateManager() }
+    private val yandexSecurePrefs by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        com.tohsoft.music.data.security.SecureTokenStorage.getEncryptedPrefs(
+            application,
+            "mp3pro_yandex_secure_token"
+        )
+    }
     private var streamResolveJob: Job? = null
     private var prefetchJob: Job? = null
+    private var loadSongsJob: Job? = null
     private var lastSkipDirection: Int = 1
     private var consecutiveStreamSkipCount: Int = 0
     private val onlineStreamSchemes = setOf("yandex", "vk", "soundcloud", "streamquery", "http", "https")
-    private val settingsBackupManager = SettingsBackupManager(application)
+    private val settingsBackupManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { SettingsBackupManager(application) }
     private val audiophileDspProcessor = AudiophileDSPProcessor()
 
     // Явное управление Audio Focus для голосовых подсказок навигатора (приглушение / пауза)
@@ -403,29 +408,59 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     )
 
     init {
+        // Быстрая синхронная часть на Main Thread: только базовые настройки и привязка плеера
         loadSavedPreferences()
-        refreshStoragePermissions()
-        refreshStreamCacheUsage()
-        refreshCrashLogSummary()
-        refreshAudioOutputState(loadPaired = false)
         setupPlayerListener()
         MediaNotificationService.attachPlayer(exoPlayer)
-        loadSongs()
-        refreshExternalEqualizerDetection(applyNow = true)
         observeGlobalEqualizerStatus()
-        if (_uiState.value.isGlobalEqForExternalEnabled &&
-            _uiState.value.isEqEnabled &&
-            !_uiState.value.isExternalEqSafeModeActive
-        ) {
-            // Запускаем глобальный EQ с небольшой задержкой, чтобы не конфликтовать с инициализацией плеера при старте
-            viewModelScope.launch {
-                delay(2500L)
+        // Все ресурсоёмкие задачи (KeyStore, SimpleCache, MediaStore/SQLite, PackageManager, кэш, GlobalEQ)
+        // в flavor 'car' откладываются до полного установления MediaSession
+        runDeferredStartupInitialization()
+    }
+
+    private fun runDeferredStartupInitialization() {
+        viewModelScope.launch {
+            val isCar = BuildConfig.IS_CAR_EDITION
+            if (isCar) {
+                com.tohsoft.music.util.CarStartupCoordinator.awaitMediaSessionReadyForCar(
+                    timeoutMs = 2_500L,
+                    settleDelayMs = 250L
+                )
+            }
+
+            // Этап 1: проверка сторонних эквалайзеров (PackageManager на IO), прав хранилища и Bluetooth-вывода
+            val app = getApplication<Application>()
+            val detectedExternalEq = withContext(Dispatchers.IO) {
+                com.tohsoft.music.audio.ExternalEqualizerDetector.detect(app)
+            }
+            applyExternalEqualizerDetectionResult(detectedExternalEq, applyNow = true)
+            refreshStoragePermissions()
+            refreshAudioOutputState(loadPaired = false)
+
+            // Этап 2: загрузка медиатеки, стриминг-аккаунтов (Tink/KeyStore) и восстановление очереди
+            if (isCar) delay(120L)
+            loadSongs()
+
+            // Этап 3: прогрев SimpleCache, подсчёт кэша и краш-логов строго на IO после загрузки
+            if (isCar) delay(600L)
+            withContext(Dispatchers.IO) {
+                StreamCacheManager.warmUpCacheIfNeeded(app)
+            }
+            refreshStreamCacheUsage()
+            refreshCrashLogSummary()
+
+            // Этап 4: отложенный запуск глобального эквалайзера (если разрешён и нет конфликта со сторонним EQ)
+            if (_uiState.value.isGlobalEqForExternalEnabled &&
+                _uiState.value.isEqEnabled &&
+                !_uiState.value.isExternalEqSafeModeActive
+            ) {
+                delay(if (isCar) 2_500L else 1_500L)
                 if (!exoPlayer.isPlaying &&
                     _uiState.value.isGlobalEqForExternalEnabled &&
                     _uiState.value.isEqEnabled &&
                     !_uiState.value.isExternalEqSafeModeActive
                 ) {
-                    GlobalEqualizerService.startOrSync(getApplication())
+                    GlobalEqualizerService.startOrSync(app)
                 }
             }
         }
@@ -434,6 +469,14 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     fun refreshExternalEqualizerDetection(applyNow: Boolean = true) {
         val app = getApplication<Application>()
         val detected = com.tohsoft.music.audio.ExternalEqualizerDetector.detect(app)
+        applyExternalEqualizerDetectionResult(detected, applyNow)
+    }
+
+    private fun applyExternalEqualizerDetectionResult(
+        detected: com.tohsoft.music.audio.DetectedExternalEq?,
+        applyNow: Boolean
+    ) {
+        val app = getApplication<Application>()
         val safePref = GlobalEqualizerService.isExternalEqSafeModePrefEnabled(app)
         val safeActive = detected != null && safePref
 
@@ -843,8 +886,14 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val savedTabs = prefs.getStringSet("visibleTabs", defaultTabs) ?: defaultTabs
         val savedNavFocus = prefs.getString("navAudioFocusMode", "duck")
             ?.takeIf { it == "duck" || it == "pause" } ?: "duck"
-        val savedCacheLimit = StreamCacheManager.getLimitMb(getApplication())
-        val savedGlobalEq = GlobalEqualizerService.isGlobalEqEnabledInPrefs(getApplication())
+        val savedCacheLimit = prefs.getInt("streamCacheLimitMb", StreamCacheManager.DEFAULT_LIMIT_MB)
+            .coerceIn(StreamCacheManager.MIN_LIMIT_MB, StreamCacheManager.MAX_LIMIT_MB)
+        val savedGlobalEq = if (BuildConfig.IS_CAR_EDITION) {
+            // На ГУ итоговое состояние определится на IO после установления MediaSession и проверки Poweramp Equalizer
+            false
+        } else {
+            prefs.getBoolean(GlobalEqualizerService.KEY_GLOBAL_EQ_FOR_EXTERNAL, false)
+        }
 
         val savedEqEnabled = prefs.getBoolean(GlobalEqualizerService.KEY_EQ_ENABLED, true)
         val savedEqPreset = prefs.getString(GlobalEqualizerService.KEY_EQ_PRESET, null)
@@ -1114,7 +1163,8 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun loadSongs() {
-        viewModelScope.launch {
+        loadSongsJob?.cancel()
+        loadSongsJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
             try {
                 val loadedData = withContext(Dispatchers.IO) {
@@ -1241,17 +1291,19 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun refreshStoragePermissions() {
-        val context = getApplication<Application>()
-        val scanner = StorageScanner(context)
-        val hasAudio = StorageScanner.hasAudioScanPermission(context)
-        val hasAll = StorageScanner.hasManageExternalStorage()
-        val roots = scanner.collectPublicMusicRoots().map { it.absolutePath }
-        _uiState.update {
-            it.copy(
-                storageHasAudioPermission = hasAudio,
-                storageHasAllFilesPermission = hasAll,
-                lastScanDirectories = roots
-            )
+        viewModelScope.launch(Dispatchers.IO) {
+            val context = getApplication<Application>()
+            val scanner = StorageScanner(context)
+            val hasAudio = StorageScanner.hasAudioScanPermission(context)
+            val hasAll = StorageScanner.hasManageExternalStorage()
+            val roots = scanner.collectPublicMusicRoots().map { it.absolutePath }
+            _uiState.update {
+                it.copy(
+                    storageHasAudioPermission = hasAudio,
+                    storageHasAllFilesPermission = hasAll,
+                    lastScanDirectories = roots
+                )
+            }
         }
     }
 
@@ -2547,8 +2599,10 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun refreshCrashLogSummary() {
-        val summary = CrashLogger.getLastCrashSummary(getApplication())
-        _uiState.update { it.copy(crashLogSummary = summary) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val summary = CrashLogger.getLastCrashSummary(getApplication())
+            _uiState.update { it.copy(crashLogSummary = summary) }
+        }
     }
 
     fun saveDiagnosticLogToDownload() {

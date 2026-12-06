@@ -276,6 +276,9 @@ class MediaNotificationService : MediaLibraryService() {
             .setSessionActivity(sessionActivityIntent)
             .setCustomLayout(listOf(closeButton))
             .build()
+
+        // Сигнализируем координатору запуска ГУ, что MediaLibrarySession полностью установлена
+        com.tohsoft.music.util.CarStartupCoordinator.markServiceMediaSessionReady()
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
