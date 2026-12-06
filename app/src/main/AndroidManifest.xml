@@ -47,6 +47,28 @@
     <!-- Разрешение на установку обновлений APK из приложения (In-App Update) -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+    <!-- Разрешения Bluetooth для вывода звука на Яндекс Станцию и Bluetooth-колонки -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_ADMIN"
+        android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+
+    <!-- Видимость сторонних системных эквалайзеров (Poweramp Equalizer и др.) для авто-защиты от конфликта звука -->
+    <queries>
+        <package android:name="com.maxmpz.equalizer" />
+        <package android:name="com.pittvandewitt.wavelet" />
+        <package android:name="me.timschneeberger.rootlessjamesdsp" />
+        <package android:name="james.dsp" />
+        <package android:name="com.pittvandewitt.viperfx" />
+        <package android:name="com.audlabs.viperfx" />
+        <package android:name="com.jazibkhan.equalizer" />
+        <package android:name="com.devdnua.equalizer" />
+        <package android:name="com.devdnua.equalizer.free" />
+    </queries>
+
     <application
         android:name=".MP3PlayerApp"
         android:allowBackup="true"

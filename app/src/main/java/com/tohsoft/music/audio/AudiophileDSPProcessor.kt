@@ -153,6 +153,15 @@ class AudiophileDSPProcessor : BaseAudioProcessor() {
     private var bassCoeffs = BiquadCoeffs(1.0, 0.0, 0.0, 0.0, 0.0)
     private var trebleCoeffs = BiquadCoeffs(1.0, 0.0, 0.0, 0.0, 0.0)
 
+    // Компактные примитивные массивы только для АКТИВНЫХ (не плоских) фильтров — в 3–5 раз меньше нагрузки на CPU
+    private var activeFilterCount: Int = 0
+    private val activeSlotMap = IntArray(12)
+    private val activeB0 = DoubleArray(12)
+    private val activeB1 = DoubleArray(12)
+    private val activeB2 = DoubleArray(12)
+    private val activeA1 = DoubleArray(12)
+    private val activeA2 = DoubleArray(12)
+
     // Независимое состояние фильтров Direct Form II Transposed для каждого канала (до 8 каналов)
     private val z1 = Array(12) { DoubleArray(8) }
     private val z2 = Array(12) { DoubleArray(8) }
@@ -212,14 +221,50 @@ class AudiophileDSPProcessor : BaseAudioProcessor() {
         coeffsDirty = true
     }
 
+    private fun isIdentityCoeffs(c: BiquadCoeffs): Boolean {
+        return c.b0 == 1.0 && c.b1 == 0.0 && c.b2 == 0.0 && c.a1 == 0.0 && c.a2 == 0.0
+    }
+
     private fun updateFilterCoefficientsIfNeeded() {
         if (!coeffsDirty) return
         val sr = sampleRateHz
+        var count = 0
         for (i in 0..9) {
-            eqCoeffs[i] = computePeakingBiquad(sr, CENTER_FREQUENCIES_HZ[i], bandGainsDb[i], 1.41)
+            val c = computePeakingBiquad(sr, CENTER_FREQUENCIES_HZ[i], bandGainsDb[i], 1.41)
+            eqCoeffs[i] = c
+            if (!isIdentityCoeffs(c)) {
+                activeSlotMap[count] = i
+                activeB0[count] = c.b0
+                activeB1[count] = c.b1
+                activeB2[count] = c.b2
+                activeA1[count] = c.a1
+                activeA2[count] = c.a2
+                count++
+            }
         }
-        bassCoeffs = computeLowShelfBiquad(sr, 110.0, bassShelfGainDb, 0.78)
-        trebleCoeffs = computeHighShelfBiquad(sr, 7500.0, trebleShelfGainDb, 0.80)
+        val bc = computeLowShelfBiquad(sr, 110.0, bassShelfGainDb, 0.78)
+        bassCoeffs = bc
+        if (!isIdentityCoeffs(bc)) {
+            activeSlotMap[count] = 10
+            activeB0[count] = bc.b0
+            activeB1[count] = bc.b1
+            activeB2[count] = bc.b2
+            activeA1[count] = bc.a1
+            activeA2[count] = bc.a2
+            count++
+        }
+        val tc = computeHighShelfBiquad(sr, 7500.0, trebleShelfGainDb, 0.80)
+        trebleCoeffs = tc
+        if (!isIdentityCoeffs(tc)) {
+            activeSlotMap[count] = 11
+            activeB0[count] = tc.b0
+            activeB1[count] = tc.b1
+            activeB2[count] = tc.b2
+            activeA1[count] = tc.a1
+            activeA2[count] = tc.a2
+            count++
+        }
+        activeFilterCount = count
         coeffsDirty = false
     }
 
@@ -270,6 +315,13 @@ class AudiophileDSPProcessor : BaseAudioProcessor() {
         val gain = preampLinear
         val doLimiter = limiterEnabled
         val doCrossfeed = crossfeedEnabled && chCount == 2
+
+        // Быстрый pass-through без математики: экономит CPU и снижает нагрев при ровном эквалайзере
+        if (activeFilterCount == 0 && kotlin.math.abs(gain - 1.0f) < 1e-4f && !doCrossfeed) {
+            outputBuffer.put(inputBuffer)
+            outputBuffer.flip()
+            return
+        }
 
         if (enc == C.ENCODING_PCM_FLOAT) {
             val frameBytes = chCount * 4
@@ -334,30 +386,22 @@ class AudiophileDSPProcessor : BaseAudioProcessor() {
     }
 
     private fun processSingleSample(input: Float, ch: Int): Float {
+        val count = activeFilterCount
+        if (count == 0) return input
         var x = input.toDouble()
-        // 10 полос Graphic EQ (Direct Form II Transposed — независимое состояние для канала ch)
-        for (band in 0..9) {
-            val c = eqCoeffs[band]
-            if (c.b0 == 1.0 && c.b1 == 0.0 && c.b2 == 0.0 && c.a1 == 0.0 && c.a2 == 0.0) continue
-            val y = c.b0 * x + z1[band][ch]
-            z1[band][ch] = c.b1 * x - c.a1 * y + z2[band][ch]
-            z2[band][ch] = c.b2 * x - c.a2 * y
-            x = y
-        }
-        // Bass Shelf (110 Hz)
-        val bc = bassCoeffs
-        if (!(bc.b0 == 1.0 && bc.b1 == 0.0 && bc.b2 == 0.0 && bc.a1 == 0.0 && bc.a2 == 0.0)) {
-            val y = bc.b0 * x + z1[10][ch]
-            z1[10][ch] = bc.b1 * x - bc.a1 * y + z2[10][ch]
-            z2[10][ch] = bc.b2 * x - bc.a2 * y
-            x = y
-        }
-        // Treble Shelf (7.5 kHz)
-        val tc = trebleCoeffs
-        if (!(tc.b0 == 1.0 && tc.b1 == 0.0 && tc.b2 == 0.0 && tc.a1 == 0.0 && tc.a2 == 0.0)) {
-            val y = tc.b0 * x + z1[11][ch]
-            z1[11][ch] = tc.b1 * x - tc.a1 * y + z2[11][ch]
-            z2[11][ch] = tc.b2 * x - tc.a2 * y
+        if (!x.isFinite()) return 0f
+        for (k in 0 until count) {
+            val slot = activeSlotMap[k]
+            val z1Arr = z1[slot]
+            val z2Arr = z2[slot]
+            val y = activeB0[k] * x + z1Arr[ch]
+            if (!y.isFinite()) {
+                z1Arr[ch] = 0.0
+                z2Arr[ch] = 0.0
+                return input
+            }
+            z1Arr[ch] = activeB1[k] * x - activeA1[k] * y + z2Arr[ch]
+            z2Arr[ch] = activeB2[k] * x - activeA2[k] * y
             x = y
         }
         return x.toFloat()

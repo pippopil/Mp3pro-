@@ -81,7 +81,27 @@ class GlobalEqualizerService : Service() {
         private val _statusFlow = MutableStateFlow(GlobalEqStatus())
         val statusFlow: StateFlow<GlobalEqStatus> = _statusFlow.asStateFlow()
 
+        const val KEY_EXTERNAL_EQ_SAFE_MODE = "external_eq_safe_mode"
+
+        fun isExternalEqSafeModePrefEnabled(context: Context): Boolean {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            return prefs.getBoolean(KEY_EXTERNAL_EQ_SAFE_MODE, true)
+        }
+
+        fun setExternalEqSafeModePrefEnabled(context: Context, enabled: Boolean) {
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_EXTERNAL_EQ_SAFE_MODE, enabled)
+                .apply()
+        }
+
+        fun isExternalEqSafeModeActive(context: Context): Boolean {
+            if (!isExternalEqSafeModePrefEnabled(context)) return false
+            return com.tohsoft.music.audio.ExternalEqualizerDetector.detect(context) != null
+        }
+
         fun isGlobalEqEnabledInPrefs(context: Context): Boolean {
+            if (isExternalEqSafeModeActive(context)) return false
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             return prefs.getBoolean(KEY_GLOBAL_EQ_FOR_EXTERNAL, BuildConfig.IS_CAR_EDITION)
         }
@@ -121,6 +141,10 @@ class GlobalEqualizerService : Service() {
 
         fun startOrSync(context: Context, externalSessionId: Int = 0, packageName: String? = null) {
             val appCtx = context.applicationContext
+            if (isExternalEqSafeModeActive(appCtx)) {
+                stop(appCtx)
+                return
+            }
             val intent = Intent(appCtx, GlobalEqualizerService::class.java).apply {
                 action = if (externalSessionId > 0) ACTION_ATTACH_SESSION else ACTION_START_GLOBAL
                 if (externalSessionId > 0) {
@@ -131,10 +155,16 @@ class GlobalEqualizerService : Service() {
                 }
             }
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !BuildConfig.IS_CAR_EDITION) {
                     appCtx.startForegroundService(intent)
                 } else {
-                    appCtx.startService(intent)
+                    try {
+                        appCtx.startService(intent)
+                    } catch (_: Exception) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            appCtx.startForegroundService(intent)
+                        }
+                    }
                 }
             } catch (_: Exception) {}
         }
@@ -207,7 +237,6 @@ class GlobalEqualizerService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        globalMixManager = EqualizerManager(audioSessionId = 0, manageGlobalSessionZero = false)
         registerDynamicAudioSessionReceiver()
     }
 
@@ -301,7 +330,7 @@ class GlobalEqualizerService : Service() {
         isServiceRunning = true
         publishStatus()
         updateNotification()
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun attachExternalSession(sessionId: Int, pkg: String) {
@@ -346,21 +375,28 @@ class GlobalEqualizerService : Service() {
         val reverb = prefs.getInt(KEY_EQ_REVERB, 0).toShort()
         val preamp = prefs.getFloat(KEY_EQ_PREAMP, 0.0f)
 
-        // Session 0 активен когда: EQ включён, системный режим включён и наш собственный ExoPlayer НЕ играет
+        // Session 0 активен когда: EQ включён, системный режим включён и наш собственный ExoPlayer НЕ играет.
+        // Когда играет наш встроенный плеер — ПОЛНОСТЬЮ освобождаем Session 0 эффекты, чтобы на ГУ Android 9
+        // они не конфликтовали с AudioTrack нашего ExoPlayer и не глушили звук!
         val shouldActivateGlobalMix = eqEnabled && globalAllowed && !isInternalPlayerPlaying
-        if (globalMixManager == null && shouldActivateGlobalMix) {
-            globalMixManager = EqualizerManager(audioSessionId = 0, manageGlobalSessionZero = false)
+        if (!shouldActivateGlobalMix) {
+            globalMixManager?.release()
+            globalMixManager = null
+        } else {
+            if (globalMixManager == null) {
+                globalMixManager = EqualizerManager(audioSessionId = 0, manageGlobalSessionZero = false)
+            }
+            globalMixManager?.applyFullState(
+                enabled = true,
+                bands = bands,
+                bassBoostPercent = bass,
+                treblePercent = treble,
+                virtualizerPercent = virt,
+                loudnessMb = loudness,
+                reverbPreset = reverb,
+                preamp = preamp
+            )
         }
-        globalMixManager?.applyFullState(
-            enabled = shouldActivateGlobalMix,
-            bands = bands,
-            bassBoostPercent = bass,
-            treblePercent = treble,
-            virtualizerPercent = virt,
-            loudnessMb = loudness,
-            reverbPreset = reverb,
-            preamp = preamp
-        )
 
         // Внешняя сессия (если сторонний плеер явно сообщил sessionId)
         val shouldActivateExternal = eqEnabled && attachedExternalSessionId > 0

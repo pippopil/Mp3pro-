@@ -27,6 +27,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -36,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import coil.compose.AsyncImage
+import com.tohsoft.music.audio.BluetoothAudioDeviceInfo
 import com.tohsoft.music.data.model.Song
 import com.tohsoft.music.data.streaming.StreamingAccount
 import com.tohsoft.music.data.streaming.StreamingProvider
@@ -162,8 +164,16 @@ fun MainPlayerScreen(
     onSaveDiagnosticLog: () -> Unit = {},
     onDownloadYandexTrack: (Song) -> Unit = {},
     onToggleGlobalEqForExternal: (Boolean) -> Unit = {},
+    onToggleExternalEqSafeMode: (Boolean) -> Unit = {},
     onNavigateBack: () -> Unit = {},
-    onNavigateHome: () -> Unit = {}
+    onNavigateHome: () -> Unit = {},
+    onOpenBluetoothDialog: () -> Unit = {},
+    onCloseBluetoothDialog: () -> Unit = {},
+    onRefreshBluetooth: () -> Unit = {},
+    onConnectBluetoothDevice: (BluetoothAudioDeviceInfo) -> Unit = {},
+    onOpenSystemAudioOutput: () -> Unit = {},
+    onOpenSystemBluetoothSettings: () -> Unit = {},
+    onRequestBluetoothPermission: () -> Unit = {}
 ) {
     val bgBrush = Brush.verticalGradient(
         listOf(ColorDarkBgTop, ColorDarkBgMid, ColorDarkBgBottom)
@@ -189,9 +199,12 @@ fun MainPlayerScreen(
                         com.tohsoft.music.BuildConfig.IS_CAR_EDITION,
                     accounts = uiState.streamingAccounts,
                     activeAccountId = uiState.activeAccountId,
+                    isBluetoothOutputActive = uiState.isBluetoothOutputActive,
+                    isYandexStationOutputActive = uiState.isYandexStationOutputActive,
                     onTabSelected = onTabSelected,
                     onSelectActiveAccount = onSelectActiveAccount,
                     onOpenAccountsModal = onOpenAccountsModal,
+                    onOpenBluetoothDialog = onOpenBluetoothDialog,
                     onOpenYandexModal = onOpenYandexModal,
                     onOpenEqualizer = onOpenEqualizer,
                     onNavigateBack = onNavigateBack,
@@ -301,7 +314,9 @@ fun MainPlayerScreen(
                             onClearStreamCache = onClearStreamCache,
                             onCheckForUpdate = onCheckForUpdate,
                             onSaveDiagnosticLog = onSaveDiagnosticLog,
-                            onToggleGlobalEqForExternal = onToggleGlobalEqForExternal
+                            onToggleGlobalEqForExternal = onToggleGlobalEqForExternal,
+                            onToggleExternalEqSafeMode = onToggleExternalEqSafeMode,
+                            onOpenBluetoothDialog = onOpenBluetoothDialog
                         )
                     }
                 }
@@ -327,8 +342,14 @@ fun MainPlayerScreen(
                     audioSessionId = uiState.audioSessionId,
                     isSearchingCover = uiState.isSearchingCover,
                     coverSearchMessage = uiState.coverSearchMessage,
+                    activeAudioOutputLabel = uiState.activeAudioOutputLabel,
+                    isBluetoothOutputActive = uiState.isBluetoothOutputActive,
+                    isYandexStationOutputActive = uiState.isYandexStationOutputActive,
+                    playbackQueueTitle = uiState.playbackQueueTitle,
+                    playbackQueueSize = uiState.playbackQueue.size,
                     onClose = onCloseFullPlayer,
                     onGoHome = onNavigateHome,
+                    onOpenBluetoothDialog = onOpenBluetoothDialog,
                     onTogglePlayPause = onTogglePlayPause,
                     onNext = onNext,
                     onPrev = onPrev,
@@ -371,10 +392,14 @@ fun MainPlayerScreen(
                 currentSongGenre = uiState.currentSong?.genre ?: "Все",
                 isGlobalEqForExternalEnabled = uiState.isGlobalEqForExternalEnabled,
                 globalEqStatusText = uiState.globalEqStatusText,
+                detectedExternalEqName = uiState.detectedExternalEqName,
+                isExternalEqSafeModeEnabled = uiState.isExternalEqSafeModeEnabled,
+                isExternalEqSafeModeActive = uiState.isExternalEqSafeModeActive,
                 onClose = onCloseEqualizer,
                 onGoHome = onNavigateHome,
                 onToggleEnabled = onToggleEq,
                 onToggleGlobalEqForExternal = onToggleGlobalEqForExternal,
+                onToggleExternalEqSafeMode = onToggleExternalEqSafeMode,
                 onSelectPreset = onSelectEqPreset,
                 onBandChange = onEqBandChange,
                 onBassBoostChange = onBassBoostChange,
@@ -592,6 +617,25 @@ fun MainPlayerScreen(
             )
         }
 
+        // Bluetooth / Яндекс Станция Audio Output Modal
+        if (uiState.isBluetoothDialogOpen) {
+            BluetoothOutputModal(
+                activeOutputLabel = uiState.activeAudioOutputLabel,
+                isBluetoothActive = uiState.isBluetoothOutputActive,
+                isYandexStationActive = uiState.isYandexStationOutputActive,
+                isBluetoothEnabled = uiState.isBluetoothEnabled,
+                hasBluetoothPermission = uiState.hasBluetoothPermission,
+                pairedDevices = uiState.pairedBluetoothDevices,
+                isConnecting = uiState.isConnectingBluetooth,
+                onRequestPermission = onRequestBluetoothPermission,
+                onRefresh = onRefreshBluetooth,
+                onConnectDevice = onConnectBluetoothDevice,
+                onOpenSystemOutput = onOpenSystemAudioOutput,
+                onOpenBluetoothSettings = onOpenSystemBluetoothSettings,
+                onDismiss = onCloseBluetoothDialog
+            )
+        }
+
         // In-App GitHub Release Update Modal
         uiState.availableUpdate?.let { updateInfo ->
             AppUpdateDialog(
@@ -615,9 +659,12 @@ fun TopTabsBar(
     canNavigateBack: Boolean = false,
     accounts: List<StreamingAccount> = emptyList(),
     activeAccountId: String? = null,
+    isBluetoothOutputActive: Boolean = false,
+    isYandexStationOutputActive: Boolean = false,
     onTabSelected: (Int) -> Unit,
     onSelectActiveAccount: (String?) -> Unit = {},
     onOpenAccountsModal: () -> Unit = {},
+    onOpenBluetoothDialog: () -> Unit = {},
     onOpenYandexModal: () -> Unit,
     onOpenEqualizer: () -> Unit,
     onNavigateBack: () -> Unit = {},
@@ -715,7 +762,27 @@ fun TopTabsBar(
                             }
                         }
                     }
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(5.dp))
+                    // Ярлык вывода звука на Яндекс Станцию / Bluetooth-колонку
+                    IconButton(
+                        onClick = onOpenBluetoothDialog,
+                        modifier = Modifier
+                            .size(32.dp)
+                            .background(
+                                when {
+                                    isYandexStationOutputActive -> Color(0x44A855F7)
+                                    isBluetoothOutputActive -> Color(0x4438BDF8)
+                                    else -> Color(0x2238BDF8)
+                                },
+                                CircleShape
+                            )
+                    ) {
+                        Text(
+                            text = if (isBluetoothOutputActive) "🔊" else "📡",
+                            fontSize = 13.sp
+                        )
+                    }
+                    Spacer(Modifier.width(5.dp))
                     // Ярлык Яндекс Музыка
                     IconButton(
                         onClick = onOpenYandexModal,
@@ -725,7 +792,7 @@ fun TopTabsBar(
                     ) {
                         Text("🟡", fontSize = 13.sp)
                     }
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(5.dp))
                     // Ярлык 10-полосный эквалайзер
                     IconButton(
                         onClick = onOpenEqualizer,
@@ -1070,7 +1137,7 @@ fun SongsTabContent(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 90.dp)
             ) {
-                items(songs) { song ->
+                items(songs, key = { it.id }) { song ->
                     val isCurrent = song.id == currentSong?.id
                     SongListItem(
                         song = song,
@@ -1115,41 +1182,46 @@ fun DancingFrogVisualizer(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     val animateActive = isPlaying && isScreenResumed
+    val density = androidx.compose.ui.platform.LocalDensity.current
 
-    val infiniteTransition = rememberInfiniteTransition(label = "DancingFrog")
-    
-    // Прыжки в такт бита
-    val bounceY by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = if (animateActive) -5f else 0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 260, easing = FastOutSlowInEasing),
-            repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
-        ),
-        label = "FrogBounce"
-    )
-
-    // Наклон корпуса / покачивание
-    val rotation by infiniteTransition.animateFloat(
-        initialValue = if (animateActive) -12f else 0f,
-        targetValue = if (animateActive) 12f else 0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 260, easing = LinearEasing),
-            repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
-        ),
-        label = "FrogRotate"
-    )
-
-    // Мерцание музыкальных нот
-    val noteAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.3f,
-        targetValue = if (animateActive) 1f else 0.3f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 520, easing = LinearEasing),
-            repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
-        ),
-        label = "NoteAlpha"
-    )
+    // Запускаем infiniteTransition ТОЛЬКО при активном воспроизведении на экране — ноль нагрузки в паузе/фоне
+    val bounceYState: State<Float>
+    val rotationState: State<Float>
+    val noteAlphaState: State<Float>
+    if (animateActive) {
+        val infiniteTransition = rememberInfiniteTransition(label = "DancingFrog")
+        bounceYState = infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = -4.5f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+                repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
+            ),
+            label = "FrogBounce"
+        )
+        rotationState = infiniteTransition.animateFloat(
+            initialValue = -10f,
+            targetValue = 10f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 420, easing = LinearEasing),
+                repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
+            ),
+            label = "FrogRotate"
+        )
+        noteAlphaState = infiniteTransition.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 680, easing = LinearEasing),
+                repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
+            ),
+            label = "NoteAlpha"
+        )
+    } else {
+        bounceYState = remember { mutableFloatStateOf(0f) }
+        rotationState = remember { mutableFloatStateOf(0f) }
+        noteAlphaState = remember { mutableFloatStateOf(0.45f) }
+    }
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -1161,18 +1233,22 @@ fun DancingFrogVisualizer(
     ) {
         Text(
             text = "♪",
-            color = Color(0xFF34D399).copy(alpha = noteAlpha),
+            color = Color(0xFF34D399),
             fontSize = 10.sp,
             fontWeight = FontWeight.Bold,
-            modifier = Modifier.offset(y = (bounceY * 0.6f).dp)
+            modifier = Modifier.graphicsLayer {
+                translationY = with(density) { (bounceYState.value * 0.6f).dp.toPx() }
+                alpha = noteAlphaState.value
+            }
         )
 
         Spacer(Modifier.width(2.dp))
 
         Box(
-            modifier = Modifier
-                .offset(y = bounceY.dp)
-                .rotate(rotation),
+            modifier = Modifier.graphicsLayer {
+                translationY = with(density) { bounceYState.value.dp.toPx() }
+                rotationZ = rotationState.value
+            },
             contentAlignment = Alignment.Center
         ) {
             Text(
@@ -1185,10 +1261,13 @@ fun DancingFrogVisualizer(
 
         Text(
             text = "♫",
-            color = Color(0xFF22D3EE).copy(alpha = noteAlpha),
+            color = Color(0xFF22D3EE),
             fontSize = 10.sp,
             fontWeight = FontWeight.Bold,
-            modifier = Modifier.offset(y = (-bounceY * 0.6f).dp)
+            modifier = Modifier.graphicsLayer {
+                translationY = with(density) { (-bounceYState.value * 0.6f).dp.toPx() }
+                alpha = noteAlphaState.value
+            }
         )
     }
 }
@@ -1514,8 +1593,14 @@ fun FullPlayerScreen(
     audioSessionId: Int = 0,
     isSearchingCover: Boolean,
     coverSearchMessage: String,
+    activeAudioOutputLabel: String = "Динамик устройства",
+    isBluetoothOutputActive: Boolean = false,
+    isYandexStationOutputActive: Boolean = false,
+    playbackQueueTitle: String = "Все треки",
+    playbackQueueSize: Int = 0,
     onClose: () -> Unit,
     onGoHome: () -> Unit = {},
+    onOpenBluetoothDialog: () -> Unit = {},
     onTogglePlayPause: () -> Unit,
     onNext: () -> Unit,
     onPrev: () -> Unit,
@@ -1593,32 +1678,65 @@ fun FullPlayerScreen(
                 }
             }
 
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 6.dp)
+            ) {
                 Text(
-                    text = "СЕЙЧАС ИГРАЕТ",
+                    text = if (playbackQueueSize > 0) "$playbackQueueTitle • $playbackQueueSize" else "СЕЙЧАС ИГРАЕТ",
                     color = ColorTurquoise,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.sp
-                )
-                Text(
-                    text = song.album,
-                    color = ColorTextMuted,
-                    fontSize = 11.sp,
+                    letterSpacing = 0.6.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = when {
+                        isYandexStationOutputActive -> Color(0x33A855F7)
+                        isBluetoothOutputActive -> Color(0x3338BDF8)
+                        else -> Color(0x1AFFFFFF)
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        when {
+                            isYandexStationOutputActive -> Color(0xFFA855F7)
+                            isBluetoothOutputActive -> Color(0xFF38BDF8)
+                            else -> Color(0x2AFFFFFF)
+                        }
+                    ),
+                    modifier = Modifier
+                        .padding(top = 2.dp)
+                        .clickable { onOpenBluetoothDialog() }
+                ) {
+                    Text(
+                        text = if (isBluetoothOutputActive) "📡 $activeAudioOutputLabel" else "🔊 $activeAudioOutputLabel",
+                        color = if (isBluetoothOutputActive) Color(0xFFBAE6FD) else ColorTextMuted,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
             }
 
             Row {
-                IconButton(onClick = onOpenEqualizer, modifier = Modifier.size(36.dp)) {
-                    Text("🎚", color = ColorTurquoise, fontSize = 18.sp)
+                IconButton(onClick = onOpenBluetoothDialog, modifier = Modifier.size(34.dp)) {
+                    Text(
+                        text = if (isBluetoothOutputActive) "🔊" else "📡",
+                        color = if (isBluetoothOutputActive) Color(0xFF38BDF8) else ColorTurquoise,
+                        fontSize = 17.sp
+                    )
                 }
-                IconButton(onClick = onCycleCoverStyle, modifier = Modifier.size(36.dp)) {
-                    Text("🎨", color = ColorTurquoise, fontSize = 18.sp)
+                IconButton(onClick = onOpenEqualizer, modifier = Modifier.size(34.dp)) {
+                    Text("🎚", color = ColorTurquoise, fontSize = 17.sp)
                 }
-                IconButton(onClick = onMenuClick, modifier = Modifier.size(36.dp)) {
-                    Text("⋮", color = Color.White, fontSize = 20.sp)
+                IconButton(onClick = onMenuClick, modifier = Modifier.size(34.dp)) {
+                    Text("⋮", color = Color.White, fontSize = 19.sp)
                 }
             }
         }
@@ -1951,7 +2069,9 @@ fun SettingsTabContent(
     onClearStreamCache: () -> Unit = {},
     onCheckForUpdate: () -> Unit = {},
     onSaveDiagnosticLog: () -> Unit = {},
-    onToggleGlobalEqForExternal: (Boolean) -> Unit = {}
+    onToggleGlobalEqForExternal: (Boolean) -> Unit = {},
+    onToggleExternalEqSafeMode: (Boolean) -> Unit = {},
+    onOpenBluetoothDialog: () -> Unit = {}
 ) {
     Column(
         modifier = Modifier
@@ -1959,6 +2079,64 @@ fun SettingsTabContent(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 8.dp)
     ) {
+        // YANDEX STATION & BLUETOOTH SPEAKER OUTPUT CARD
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 6.dp)
+                .clickable(onClick = onOpenBluetoothDialog),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF171333)),
+            border = BorderStroke(
+                1.dp,
+                if (uiState.isYandexStationOutputActive) Color(0xFFA855F7) else Color(0xFF7C3AED).copy(alpha = 0.55f)
+            )
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .background(Color(0x33A855F7), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(if (uiState.isBluetoothOutputActive) "🔊" else "📡", fontSize = 18.sp)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = "Яндекс Станция и Bluetooth-колонки",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp
+                        )
+                        Text(
+                            text = "Текущий вывод: ${uiState.activeAudioOutputLabel} • работает с 10-полосным EQ и басом",
+                            color = Color(0xFFD8B4FE),
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Button(
+                    onClick = onOpenBluetoothDialog,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED)),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text(
+                        text = "Подключить Яндекс Станцию / колонку",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
+                }
+            }
+        }
+
         // MULTI-PROVIDER FREE STREAMING ACCOUNTS CARD (Audius, Spotify, Yandex, SC, VK)
         Card(
             modifier = Modifier
@@ -2178,6 +2356,70 @@ fun SettingsTabContent(
                     Text("10-полосный + Параметрический EQ, 36 пресетов, Авто-EQ", color = Color(0xFF86EFAC), fontSize = 11.sp)
                 }
                 Text("›", color = Color(0xFF22C55E), fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        // AUTO-PROTECTION AGAINST EXTERNAL EQUALIZER CONFLICTS (POWERAMP EQUALIZER, WAVELET, ETC.)
+        if (uiState.detectedExternalEqName != null) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (uiState.isExternalEqSafeModeActive) Color(0xFF0E2920) else Color(0xFF2B200E)
+                ),
+                border = BorderStroke(
+                    1.dp,
+                    if (uiState.isExternalEqSafeModeActive) Color(0x8810B981) else Color(0x88F59E0B)
+                )
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .background(
+                                if (uiState.isExternalEqSafeModeActive) Color(0x3310B981) else Color(0x33F59E0B),
+                                CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(if (uiState.isExternalEqSafeModeActive) "🛡️" else "⚠️", fontSize = 19.sp)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = "Защита от конфликта: ${uiState.detectedExternalEqName}",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                        Text(
+                            text = if (uiState.isExternalEqSafeModeActive) {
+                                "Включён программный DSP без системного AudioEffect и Session 0 — звук не пропадает"
+                            } else {
+                                "Защита отключена — возможен конфликт аудиосессий на Android 9 ГУ"
+                            },
+                            color = if (uiState.isExternalEqSafeModeActive) Color(0xFF34D399) else Color(0xFFFBBF24),
+                            fontSize = 11.sp
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Switch(
+                        checked = uiState.isExternalEqSafeModeEnabled,
+                        onCheckedChange = onToggleExternalEqSafeMode,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = Color(0xFF10B981),
+                            uncheckedTrackColor = Color(0x33FFFFFF)
+                        )
+                    )
+                }
             }
         }
 
@@ -5224,3 +5466,262 @@ fun AppUpdateDialog(
         }
     )
 }
+
+@Composable
+fun BluetoothOutputModal(
+    activeOutputLabel: String,
+    isBluetoothActive: Boolean,
+    isYandexStationActive: Boolean,
+    isBluetoothEnabled: Boolean,
+    hasBluetoothPermission: Boolean,
+    pairedDevices: List<BluetoothAudioDeviceInfo>,
+    isConnecting: Boolean,
+    onRequestPermission: () -> Unit,
+    onRefresh: () -> Unit,
+    onConnectDevice: (BluetoothAudioDeviceInfo) -> Unit,
+    onOpenSystemOutput: () -> Unit,
+    onOpenBluetoothSettings: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF0E152E),
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (isBluetoothActive) "🔊" else "📡", fontSize = 20.sp)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Яндекс Станция / Bluetooth",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp
+                    )
+                }
+                TextButton(onClick = onRefresh) {
+                    Text("↻", color = ColorTurquoise, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Текущий активный вывод
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = when {
+                        isYandexStationActive -> Color(0x2EA855F7)
+                        isBluetoothActive -> Color(0x2E0EA5E9)
+                        else -> Color(0x1AFFFFFF)
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        when {
+                            isYandexStationActive -> Color(0xFFA855F7)
+                            isBluetoothActive -> Color(0xFF38BDF8)
+                            else -> Color(0x33FFFFFF)
+                        }
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(
+                            text = "ТЕКУЩИЙ ВЫВОД ЗВУКА",
+                            color = ColorTextMuted,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = activeOutputLabel,
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (isBluetoothActive) {
+                                "✓ Звук плеера с 10-полосным EQ и басом идёт на Bluetooth-колонку"
+                            } else {
+                                "Выберите Яндекс Станцию или Bluetooth-колонку ниже"
+                            },
+                            color = Color(0xFF94A3B8),
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+
+                // Краткая инструкция для Яндекс Станции
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0x1F7C3AED),
+                    border = BorderStroke(1.dp, Color(0x55A855F7)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = "Как подключить Яндекс Станцию как колонку:",
+                            color = Color(0xFFE9D5FF),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            text = "1. Скажите колонке: «Алиса, включи Bluetooth».",
+                            color = Color(0xFFCBD5E1),
+                            fontSize = 11.sp
+                        )
+                        Text(
+                            text = "2. Нажмите на Станцию в списке ниже (или «Настройки Bluetooth» для первого сопряжения).",
+                            color = Color(0xFFCBD5E1),
+                            fontSize = 11.sp
+                        )
+                        Text(
+                            text = "Все настройки эквалайзера и баса MP3 Player Pro работают на колонке в реальном времени.",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 10.sp
+                        )
+                    }
+                }
+
+                if (!hasBluetoothPermission) {
+                    Button(
+                        onClick = onRequestPermission,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED)),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text(
+                            text = "Разрешить доступ к Bluetooth-устройствам",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
+                    }
+                } else if (!isBluetoothEnabled) {
+                    Text(
+                        text = "Bluetooth выключен на телефоне. Включите его в системных настройках.",
+                        color = Color(0xFFFBBF24),
+                        fontSize = 12.sp
+                    )
+                } else if (pairedDevices.isEmpty()) {
+                    Text(
+                        text = "Сопряжённых колонок пока не найдено. Нажмите «Настройки Bluetooth», чтобы впервые привязать Яндекс Станцию.",
+                        color = ColorTextMuted,
+                        fontSize = 12.sp
+                    )
+                } else {
+                    Text(
+                        text = "СОПРЯЖЁННЫЕ КОЛОНКИ И УСТРОЙСТВА",
+                        color = ColorTextMuted,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    pairedDevices.forEach { dev ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = when {
+                                dev.isConnected -> Color(0x2E00C996)
+                                dev.isYandexStation -> Color(0x26A855F7)
+                                else -> Color(0x14FFFFFF)
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                when {
+                                    dev.isConnected -> ColorTurquoise
+                                    dev.isYandexStation -> Color(0x88A855F7)
+                                    else -> Color(0x22FFFFFF)
+                                }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !isConnecting) { onConnectDevice(dev) }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = dev.name,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = dev.deviceTypeLabel,
+                                        color = if (dev.isYandexStation) Color(0xFFD8B4FE) else ColorTextMuted,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = when {
+                                        dev.isConnected -> "Подключена ✓"
+                                        isConnecting -> "..."
+                                        else -> "Подключить"
+                                    },
+                                    color = if (dev.isConnected) ColorTurquoise else Color(0xFF38BDF8),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Системные кнопки переключения вывода и сопряжения
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onOpenSystemOutput,
+                        modifier = Modifier.weight(1f),
+                        border = BorderStroke(1.dp, ColorTurquoise),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text(
+                            text = "Выбор вывода",
+                            color = ColorTurquoise,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onOpenBluetoothSettings,
+                        modifier = Modifier.weight(1f),
+                        border = BorderStroke(1.dp, Color(0xFF7C3AED)),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text(
+                            text = "Настройки BT",
+                            color = Color(0xFFD8B4FE),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Готово", color = ColorTurquoise, fontWeight = FontWeight.Bold)
+            }
+        }
+    )
+}
+

@@ -348,12 +348,14 @@ class EqualizerManager(
                         }
                     } catch (_: Exception) {}
                 }
-                if (isHardwareEffectSupported(AudioEffect.EFFECT_TYPE_PRESET_REVERB)) {
+                // PresetReverb — вспомогательный (AUXILIARY) эффект: НЕ создаём его на Session 0 (глушит/ломает звук на ГУ Android 9)
+                // и инициализируем только когда пользователь реально выбрал ненулевой пресет реверберации
+                if (audioSessionId > 0 && currentReverbPreset != PresetReverb.PRESET_NONE && isHardwareEffectSupported(AudioEffect.EFFECT_TYPE_PRESET_REVERB)) {
                     try {
                         presetReverb = PresetReverb(EFFECT_PRIORITY, audioSessionId).apply {
                             enabled = false
                             preset = currentReverbPreset
-                            enabled = isEnabled && currentReverbPreset != PresetReverb.PRESET_NONE
+                            enabled = isEnabled
                         }
                     } catch (_: Exception) {}
                 }
@@ -525,8 +527,15 @@ class EqualizerManager(
     fun setReverb(preset: Short) {
         currentReverbPreset = preset
         try {
+            if (preset == PresetReverb.PRESET_NONE) {
+                presetReverb?.enabled = false
+                return
+            }
+            if (audioSessionId > 0 && presetReverb == null && isHardwareEffectSupported(AudioEffect.EFFECT_TYPE_PRESET_REVERB)) {
+                presetReverb = PresetReverb(EFFECT_PRIORITY, audioSessionId)
+            }
             presetReverb?.preset = preset
-            presetReverb?.enabled = isEnabled && preset != PresetReverb.PRESET_NONE
+            presetReverb?.enabled = isEnabled
         } catch (e: Exception) {
             e.printStackTrace()
         }

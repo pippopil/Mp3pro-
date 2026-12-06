@@ -23,10 +23,63 @@ class MP3PlayerApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         CrashLogger.install(this)
+        runStartupCrashLoopGuard()
         createNotificationChannel()
-        // Автоматическая защита памяти ГУ при запуске (обрезает старые кэши > лимита Car Edition)
+        // Автоматическая защита памяти ГУ — запускаем с задержкой, чтобы не конфликтовать с инициализацией SimpleCache при старте
         thread(start = true, isDaemon = true, name = "CarStorageGuard") {
+            try {
+                Thread.sleep(5_000L)
+            } catch (_: InterruptedException) {
+                return@thread
+            }
             StreamCacheManager.enforceCarStorageSafety(this)
+        }
+    }
+
+    /**
+     * Защита от бесконечного вылета при запуске на автомобильных ГУ (Android 9):
+     * если предыдущий запуск оборвался в течение первых 12 секунд, автоматически сбрасываем
+     * потенциально повреждённый потоковый кэш ExoPlayer ещё до старта Activity/ViewModel.
+     */
+    private fun runStartupCrashLoopGuard() {
+        try {
+            val guardPrefs = getSharedPreferences("mp3pro_boot_guard", MODE_PRIVATE)
+            val prevInProgress = guardPrefs.getBoolean("boot_in_progress", false)
+            val prevTs = guardPrefs.getLong("last_boot_ts", 0L)
+            val prevCrashCount = guardPrefs.getInt("boot_crash_count", 0)
+            val now = System.currentTimeMillis()
+            val recentCrash = prevInProgress && (now - prevTs) in 0L..120_000L
+            val nextCrashCount = if (recentCrash) prevCrashCount + 1 else 0
+
+            if (recentCrash) {
+                // Самовосстановление: удаляем повреждённый кэш/БД ExoPlayer до создания плеера
+                StreamCacheManager.resetCorruptedCache(this)
+                if (nextCrashCount >= 2) {
+                    // При повторном мгновенном краше подряд также очищаем файл очереди (мог быть оборван при записи)
+                    try {
+                        File(filesDir, "mp3_player_pro_queue.json").delete()
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+
+            guardPrefs.edit()
+                .putBoolean("boot_in_progress", true)
+                .putLong("last_boot_ts", now)
+                .putInt("boot_crash_count", nextCrashCount)
+                .commit()
+
+            thread(start = true, isDaemon = true, name = "BootHealthMarker") {
+                try {
+                    Thread.sleep(12_000L)
+                    guardPrefs.edit()
+                        .putBoolean("boot_in_progress", false)
+                        .putInt("boot_crash_count", 0)
+                        .apply()
+                } catch (_: Throwable) {
+                }
+            }
+        } catch (_: Throwable) {
         }
     }
 

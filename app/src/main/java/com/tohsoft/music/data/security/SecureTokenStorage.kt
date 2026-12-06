@@ -29,8 +29,8 @@ object SecureTokenStorage {
                 EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
                 EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
             )
-        } catch (_: Exception) {
-            // Защита от повреждённого Keystore после сброса блокировки экрана на некоторых OEM ROM
+        } catch (_: Throwable) {
+            // Защита от повреждённого Keystore / Tink / OOM на Android 9 ГУ и OEM ROM
             try {
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
                     appCtx.deleteSharedPreferences(encryptedName)
@@ -47,7 +47,7 @@ object SecureTokenStorage {
                     EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
                     EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
                 )
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 appCtx.getSharedPreferences(encryptedName + "_fallback", Context.MODE_PRIVATE)
             }
         }
@@ -83,13 +83,13 @@ object SecureTokenStorage {
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
                 context.deleteSharedPreferences(legacyName)
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
     }
 
     fun wipeAll(prefs: SharedPreferences) {
         try {
             prefs.edit().clear().apply()
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 }

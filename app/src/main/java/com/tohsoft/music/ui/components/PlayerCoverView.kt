@@ -23,9 +23,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import coil.compose.AsyncImage
 
 enum class CoverStyle(val title: String, val icon: String) {
@@ -38,7 +41,7 @@ enum class CoverStyle(val title: String, val icon: String) {
 /**
  * Интерактивный компонент отображения обложки в плеере.
  * Поддерживает 4 визуальных стиля, Coil загрузку онлайн/локальных обложек
- * и плавное вращение виниловой пластинки при воспроизведении.
+ * и энергоэффективное draw-phase вращение виниловой пластинки только при активном воспроизведении на экране.
  */
 @Composable
 fun PlayerCoverView(
@@ -50,30 +53,54 @@ fun PlayerCoverView(
     onBassBoostChange: ((Int) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "VinylCover")
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isScreenResumed by remember { mutableStateOf(true) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> isScreenResumed = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> isScreenResumed = false
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
-    // Реалистичное вращение виниловой пластинки 33⅓ RPM (2800 мс на полный оборот)
-    val angle by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2800, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "SpinAngle"
-    )
+    val shouldSpinVinyl = isPlaying && isScreenResumed && style == CoverStyle.VINYL_RECORD
+    // Не анимируем scale поверх .blur(24.dp) в NEON_AURA, чтобы GPU не перерендеривал Gaussian blur каждый кадр
+    val shouldPulseBass = isPlaying && isScreenResumed && bassBoostGain > 0 && style != CoverStyle.NEON_AURA
 
-    // Subwoofer Bass Pulse: деликатная сабвуферная пульсация
+    val angleState: State<Float> = if (shouldSpinVinyl) {
+        val spinTransition = rememberInfiniteTransition(label = "VinylSpin")
+        spinTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 3600, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "SpinAngle"
+        )
+    } else {
+        remember { mutableFloatStateOf(0f) }
+    }
+
     val bassMultiplier = (bassBoostGain.coerceIn(0, 100) / 100f)
-    val bassScale by infiniteTransition.animateFloat(
-        initialValue = 1.0f,
-        targetValue = if (isPlaying && bassBoostGain > 0) 1.0f + (bassMultiplier * 0.045f) else 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 460, easing = FastOutSlowInEasing),
-            repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
-        ),
-        label = "BassPulse"
-    )
+    val bassScaleState: State<Float> = if (shouldPulseBass) {
+        val pulseTransition = rememberInfiniteTransition(label = "BassPulse")
+        pulseTransition.animateFloat(
+            initialValue = 1.0f,
+            targetValue = 1.0f + (bassMultiplier * 0.04f),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 560, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "BassPulseScale"
+        )
+    } else {
+        remember { mutableFloatStateOf(1.0f) }
+    }
 
     Column(
         modifier = modifier,
@@ -82,16 +109,22 @@ fun PlayerCoverView(
         Box(
             modifier = Modifier
                 .size(190.dp)
-                .graphicsLayer(scaleX = bassScale, scaleY = bassScale),
+                .graphicsLayer {
+                    val s = bassScaleState.value
+                    scaleX = s
+                    scaleY = s
+                },
             contentAlignment = Alignment.Center
         ) {
             when (style) {
                 CoverStyle.VINYL_RECORD -> {
-                    // Виниловая пластинка с аналоговыми канавками, радиальными бликами света и вращением
+                    // Виниловая пластинка с аналоговыми канавками, радиальными бликами света и вращением в draw-фазе
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .rotate(if (isPlaying) angle else 0f)
+                            .graphicsLayer {
+                                rotationZ = angleState.value
+                            }
                             .clip(CircleShape)
                             .background(
                                 Brush.sweepGradient(

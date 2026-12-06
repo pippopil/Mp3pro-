@@ -138,7 +138,12 @@ class MediaNotificationService : MediaLibraryService() {
             .setChannelId(CHANNEL_ID)
             .setNotificationId(NOTIFICATION_ID)
             .build()
-        notificationProvider.setSmallIcon(R.drawable.ic_launcher_foreground)
+        val smallIconRes = if (com.tohsoft.music.BuildConfig.IS_CAR_EDITION || Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+            android.R.drawable.ic_media_play
+        } else {
+            R.drawable.ic_launcher_foreground
+        }
+        notificationProvider.setSmallIcon(smallIconRes)
         setMediaNotificationProvider(notificationProvider)
 
         val basePlayer: Player = sharedExoPlayer ?: ExoPlayer.Builder(this)
@@ -299,8 +304,13 @@ class MediaNotificationService : MediaLibraryService() {
             openIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        val smallIconRes = if (com.tohsoft.music.BuildConfig.IS_CAR_EDITION || Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+            android.R.drawable.ic_media_play
+        } else {
+            R.drawable.ic_launcher_foreground
+        }
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(smallIconRes)
             .setContentTitle(title)
             .setContentText(artist)
             .setContentIntent(contentIntent)
@@ -313,7 +323,11 @@ class MediaNotificationService : MediaLibraryService() {
         } else 0
         try {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {
+            try {
+                startForeground(NOTIFICATION_ID, notification)
+            } catch (_: Throwable) {}
+        }
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {

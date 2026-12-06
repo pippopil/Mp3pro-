@@ -26,6 +26,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import com.tohsoft.music.audio.AudiophileDSPProcessor
+import com.tohsoft.music.audio.BluetoothAudioDeviceInfo
+import com.tohsoft.music.audio.BluetoothAudioManager
 import com.tohsoft.music.audio.EqualizerManager
 import com.tohsoft.music.audio.StreamCacheManager
 import com.tohsoft.music.data.CoverArtRepository
@@ -72,6 +74,8 @@ enum class TrackSortMode(val label: String) {
 data class PlayerUiState(
     val songs: List<Song> = emptyList(),
     val filteredSongs: List<Song> = emptyList(),
+    val playbackQueue: List<Song> = emptyList(),
+    val playbackQueueTitle: String = "Все треки",
     val currentSong: Song? = null,
     val isPlaying: Boolean = false,
     val currentPositionMs: Long = 0,
@@ -132,6 +136,9 @@ data class PlayerUiState(
     val isGlobalEqForExternalEnabled: Boolean = BuildConfig.IS_CAR_EDITION,
     val globalEqServiceRunning: Boolean = false,
     val globalEqStatusText: String = "Глобальный микс (Session 0)",
+    val detectedExternalEqName: String? = null,
+    val isExternalEqSafeModeEnabled: Boolean = true,
+    val isExternalEqSafeModeActive: Boolean = false,
     // Visual Cover Art & Online Integration State
     val coverStyle: CoverStyle = CoverStyle.VINYL_RECORD,
     val isYandexModalOpen: Boolean = false,
@@ -181,7 +188,16 @@ data class PlayerUiState(
     val crashLogSummary: String = "",
     // Выборочное скачивание отдельных треков Яндекс Музыки в MP3
     val downloadingSongIds: Set<Long> = emptySet(),
-    val downloadProgressBySongId: Map<Long, Int> = emptyMap()
+    val downloadProgressBySongId: Map<Long, Int> = emptyMap(),
+    // Вывод звука на Яндекс Станцию и Bluetooth-колонки
+    val isBluetoothDialogOpen: Boolean = false,
+    val activeAudioOutputLabel: String = "Динамик устройства",
+    val isBluetoothOutputActive: Boolean = false,
+    val isYandexStationOutputActive: Boolean = false,
+    val isBluetoothEnabled: Boolean = false,
+    val hasBluetoothPermission: Boolean = true,
+    val pairedBluetoothDevices: List<BluetoothAudioDeviceInfo> = emptyList(),
+    val isConnectingBluetooth: Boolean = false
 )
 
 enum class RepeatMode {
@@ -302,20 +318,25 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         isDuckedByNavigator = false
     }
 
+    private val useFloatAudioOutput: Boolean =
+        !BuildConfig.IS_CAR_EDITION && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q
+
     private val renderersFactory: DefaultRenderersFactory = object : DefaultRenderersFactory(application) {
         override fun buildAudioSink(
             context: Context,
             enableFloatOutput: Boolean,
             enableAudioTrackPlaybackParams: Boolean
         ): AudioSink {
+            // На Android 9 и автомобильных ГУ (Car Edition) используем PCM 16-bit:
+            // многие автомобильные Audio HAL открывают PCM_FLOAT без звука или вешают AudioTrack
             return DefaultAudioSink.Builder(context)
-                .setEnableFloatOutput(true)
+                .setEnableFloatOutput(useFloatAudioOutput)
                 .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                 .setAudioProcessors(arrayOf(audiophileDspProcessor))
                 .build()
         }
     }.apply {
-        setEnableAudioFloatOutput(true)
+        setEnableAudioFloatOutput(useFloatAudioOutput)
     }
 
     private val streamLoadControl: DefaultLoadControl = DefaultLoadControl.Builder()
@@ -351,7 +372,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             false // Audio Focus управляется вручную через AudioManager для режима Навигатора (Ducking / Pause)
         )
         .setHandleAudioBecomingNoisy(true)
-        .setWakeMode(C.WAKE_MODE_NETWORK)
+        .setWakeMode(C.WAKE_MODE_LOCAL)
         .build()
         .apply {
             // Gapless-воспроизведение между треками альбома
@@ -365,26 +386,320 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     private var progressJob: Job? = null
     private var sleepTimerJob: Job? = null
+    private var queueSaveJob: Job? = null
     private var originalExoVolume: Float = 1.0f
     private var lastBoundSessionId: Int = 0
+    @Volatile private var isAppInForeground: Boolean = true
+    private var pendingResumePositionMs: Long = 0L
+
+    private data class SavedQueueSnapshot(
+        val queueTitle: String,
+        val songIds: List<Long>,
+        val currentSongId: Long,
+        val positionMs: Long,
+        val isShuffle: Boolean,
+        val repeatMode: RepeatMode,
+        val fallbackCurrentSong: Song?
+    )
 
     init {
         loadSavedPreferences()
         refreshStoragePermissions()
         refreshStreamCacheUsage()
         refreshCrashLogSummary()
+        refreshAudioOutputState(loadPaired = false)
         setupPlayerListener()
         MediaNotificationService.attachPlayer(exoPlayer)
         loadSongs()
-        try {
-            equalizerManager = EqualizerManager(exoPlayer.audioSessionId, manageGlobalSessionZero = false)
-            applyCurrentEqStateToProcessors(persistAndSyncGlobal = false)
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
+        refreshExternalEqualizerDetection(applyNow = true)
         observeGlobalEqualizerStatus()
-        if (_uiState.value.isGlobalEqForExternalEnabled && _uiState.value.isEqEnabled) {
-            GlobalEqualizerService.startOrSync(getApplication())
+        if (_uiState.value.isGlobalEqForExternalEnabled &&
+            _uiState.value.isEqEnabled &&
+            !_uiState.value.isExternalEqSafeModeActive
+        ) {
+            // Запускаем глобальный EQ с небольшой задержкой, чтобы не конфликтовать с инициализацией плеера при старте
+            viewModelScope.launch {
+                delay(2500L)
+                if (!exoPlayer.isPlaying &&
+                    _uiState.value.isGlobalEqForExternalEnabled &&
+                    _uiState.value.isEqEnabled &&
+                    !_uiState.value.isExternalEqSafeModeActive
+                ) {
+                    GlobalEqualizerService.startOrSync(getApplication())
+                }
+            }
+        }
+    }
+
+    fun refreshExternalEqualizerDetection(applyNow: Boolean = true) {
+        val app = getApplication<Application>()
+        val detected = com.tohsoft.music.audio.ExternalEqualizerDetector.detect(app)
+        val safePref = GlobalEqualizerService.isExternalEqSafeModePrefEnabled(app)
+        val safeActive = detected != null && safePref
+
+        if (safeActive) {
+            // Полностью освобождаем аппаратные AudioEffect и Session 0 — оставляем чистый программный DSP,
+            // чтобы не конфликтовать с Poweramp Equalizer / Wavelet / JamesDSP в AudioFlinger на Android 9 ГУ
+            try {
+                equalizerManager?.release()
+            } catch (_: Throwable) {}
+            equalizerManager = null
+            unbindAudioSession()
+            GlobalEqualizerService.stop(app)
+        } else if (equalizerManager == null) {
+            try {
+                equalizerManager = EqualizerManager(exoPlayer.audioSessionId, manageGlobalSessionZero = false)
+            } catch (_: Throwable) {
+                equalizerManager = null
+            }
+        }
+
+        val effectiveGlobalEq = if (safeActive) false else GlobalEqualizerService.isGlobalEqEnabledInPrefs(app)
+        _uiState.update { st ->
+            st.copy(
+                detectedExternalEqName = detected?.displayName,
+                isExternalEqSafeModeEnabled = safePref,
+                isExternalEqSafeModeActive = safeActive,
+                isGlobalEqForExternalEnabled = effectiveGlobalEq
+            )
+        }
+
+        if (applyNow) {
+            applyCurrentEqStateToProcessors(persistAndSyncGlobal = false)
+        }
+    }
+
+    fun toggleExternalEqSafeMode(enabled: Boolean) {
+        val app = getApplication<Application>()
+        GlobalEqualizerService.setExternalEqSafeModePrefEnabled(app, enabled)
+        refreshExternalEqualizerDetection(applyNow = true)
+        val eqName = _uiState.value.detectedExternalEqName ?: "сторонний эквалайзер"
+        _uiState.update { st ->
+            st.copy(
+                statusToastMessage = if (enabled && st.isExternalEqSafeModeActive) {
+                    "🛡️ Безопасный режим с $eqName включён (чистый программный DSP без конфликта звука)"
+                } else {
+                    "⚠️ Безопасный режим отключён — аппаратные эффекты AudioEffect снова активны"
+                }
+            )
+        }
+        if (!enabled && exoPlayer.audioSessionId > 0) {
+            lastBoundSessionId = 0
+            bindAudioSession(exoPlayer.audioSessionId)
+        }
+    }
+
+    fun setAppForeground(inForeground: Boolean) {
+        isAppInForeground = inForeground
+        if (inForeground) {
+            refreshExternalEqualizerDetection(applyNow = false)
+            refreshAudioOutputState(loadPaired = _uiState.value.isBluetoothDialogOpen)
+            if (exoPlayer.playbackState != Player.STATE_IDLE) {
+                val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                val dur = exoPlayer.duration.coerceAtLeast(0L)
+                _uiState.update { st ->
+                    st.copy(
+                        currentPositionMs = pos,
+                        durationMs = if (dur > 0L) dur else st.durationMs
+                    )
+                }
+            }
+        } else {
+            persistPlaybackSnapshotNow(forceSync = true)
+        }
+    }
+
+    fun persistPlaybackSnapshotNow(forceSync: Boolean = false) {
+        val state = _uiState.value
+        val curSong = state.currentSong ?: return
+        val livePos = if (exoPlayer.playbackState != Player.STATE_IDLE) {
+            exoPlayer.currentPosition.coerceAtLeast(0L)
+        } else {
+            state.currentPositionMs.coerceAtLeast(0L)
+        }
+        val queue = state.playbackQueue.ifEmpty { state.filteredSongs.ifEmpty { state.songs } }
+        val queueIds = queue.take(2000).map { it.id }
+        val queueTitle = state.playbackQueueTitle.ifBlank { "Все треки" }
+
+        prefs.edit()
+            .putLong("lastSongId", curSong.id)
+            .putLong("lastPositionMs", livePos)
+            .putBoolean("saved_is_shuffle", state.isShuffle)
+            .putString("saved_repeat_mode", state.repeatMode.name)
+            .putString("saved_queue_title", queueTitle)
+            .apply()
+
+        val writeAction = {
+            try {
+                val json = org.json.JSONObject().apply {
+                    put("queueTitle", queueTitle)
+                    put("currentSongId", curSong.id)
+                    put("positionMs", livePos)
+                    put("isShuffle", state.isShuffle)
+                    put("repeatMode", state.repeatMode.name)
+                    put("songIds", org.json.JSONArray().apply {
+                        queueIds.forEach { put(it) }
+                    })
+                    put("currentSong", org.json.JSONObject().apply {
+                        put("id", curSong.id)
+                        put("title", curSong.title)
+                        put("artist", curSong.artist)
+                        put("album", curSong.album)
+                        put("durationMs", curSong.durationMs)
+                        put("uri", curSong.contentUri.toString())
+                        put("coverUrl", curSong.coverUrl ?: "")
+                        put("genre", curSong.genre)
+                        put("year", curSong.year)
+                        put("bitrate", curSong.bitrate)
+                        put("folder", curSong.folder)
+                        put("dataPath", curSong.dataPath)
+                        put("streamingProvider", curSong.streamingProvider ?: "")
+                    })
+                }
+                val targetFile = File(getApplication<Application>().filesDir, "mp3_player_pro_queue.json")
+                targetFile.writeText(json.toString(), Charsets.UTF_8)
+            } catch (_: Exception) {
+            }
+        }
+
+        if (forceSync) {
+            queueSaveJob?.cancel()
+            writeAction()
+        } else {
+            queueSaveJob?.cancel()
+            queueSaveJob = viewModelScope.launch(Dispatchers.IO) {
+                delay(250)
+                writeAction()
+            }
+        }
+    }
+
+    private fun loadSavedQueueSnapshot(): SavedQueueSnapshot? {
+        try {
+            val file = File(getApplication<Application>().filesDir, "mp3_player_pro_queue.json")
+            if (file.exists()) {
+                val o = org.json.JSONObject(file.readText(Charsets.UTF_8))
+                val idsArr = o.optJSONArray("songIds")
+                val ids = mutableListOf<Long>()
+                if (idsArr != null) {
+                    for (i in 0 until idsArr.length()) {
+                        ids.add(idsArr.optLong(i))
+                    }
+                }
+                val repeat = try {
+                    RepeatMode.valueOf(o.optString("repeatMode", RepeatMode.ALL.name))
+                } catch (_: Exception) {
+                    RepeatMode.ALL
+                }
+                val curObj = o.optJSONObject("currentSong")
+                val fallbackSong = curObj?.let { s ->
+                    val uriStr = s.optString("uri", "")
+                    if (uriStr.isBlank()) null else Song(
+                        id = s.optLong("id", -1L),
+                        title = s.optString("title", "Без названия"),
+                        artist = s.optString("artist", "Неизвестный исполнитель"),
+                        album = s.optString("album", "Неизвестный альбом"),
+                        durationMs = s.optLong("durationMs", 0L),
+                        contentUri = Uri.parse(uriStr),
+                        coverUrl = s.optString("coverUrl", "").takeIf { it.isNotBlank() },
+                        genre = s.optString("genre", "Музыка"),
+                        year = s.optInt("year", 2024),
+                        bitrate = s.optString("bitrate", "320 kbps"),
+                        folder = s.optString("folder", "Music"),
+                        dataPath = s.optString("dataPath", ""),
+                        isBuiltIn = false,
+                        streamingProvider = s.optString("streamingProvider", "").takeIf { it.isNotBlank() }
+                    )
+                }
+                return SavedQueueSnapshot(
+                    queueTitle = o.optString("queueTitle", "Все треки"),
+                    songIds = ids,
+                    currentSongId = o.optLong("currentSongId", -1L),
+                    positionMs = o.optLong("positionMs", 0L).coerceAtLeast(0L),
+                    isShuffle = o.optBoolean("isShuffle", false),
+                    repeatMode = repeat,
+                    fallbackCurrentSong = fallbackSong
+                )
+            }
+        } catch (_: Exception) {
+        }
+
+        val lastSongId = prefs.getLong("lastSongId", -1L)
+        if (lastSongId == -1L) return null
+        val repeat = try {
+            RepeatMode.valueOf(prefs.getString("saved_repeat_mode", RepeatMode.ALL.name) ?: RepeatMode.ALL.name)
+        } catch (_: Exception) {
+            RepeatMode.ALL
+        }
+        return SavedQueueSnapshot(
+            queueTitle = prefs.getString("saved_queue_title", "Все треки") ?: "Все треки",
+            songIds = emptyList(),
+            currentSongId = lastSongId,
+            positionMs = prefs.getLong("lastPositionMs", 0L).coerceAtLeast(0L),
+            isShuffle = prefs.getBoolean("saved_is_shuffle", false),
+            repeatMode = repeat,
+            fallbackCurrentSong = null
+        )
+    }
+
+    fun refreshAudioOutputState(loadPaired: Boolean = false) {
+        val app = getApplication<Application>()
+        val summary = BluetoothAudioManager.getActiveOutputSummary(app)
+        val hasPerm = BluetoothAudioManager.hasBluetoothConnectPermission(app)
+        val btOn = BluetoothAudioManager.isBluetoothEnabled(app)
+        _uiState.update {
+            it.copy(
+                activeAudioOutputLabel = summary.label,
+                isBluetoothOutputActive = summary.isBluetooth,
+                isYandexStationOutputActive = summary.isYandexStation,
+                isBluetoothEnabled = btOn,
+                hasBluetoothPermission = hasPerm
+            )
+        }
+        if (loadPaired && hasPerm && btOn) {
+            BluetoothAudioManager.loadPairedAudioDevices(app) { devices ->
+                _uiState.update { it.copy(pairedBluetoothDevices = devices) }
+            }
+        } else if (loadPaired) {
+            _uiState.update { it.copy(pairedBluetoothDevices = emptyList()) }
+        }
+    }
+
+    fun openBluetoothDialog(isOpen: Boolean) {
+        _uiState.update { it.copy(isBluetoothDialogOpen = isOpen) }
+        if (isOpen) {
+            refreshAudioOutputState(loadPaired = true)
+        }
+    }
+
+    fun connectToBluetoothDevice(device: BluetoothAudioDeviceInfo) {
+        val app = getApplication<Application>()
+        _uiState.update { it.copy(isConnectingBluetooth = true) }
+        BluetoothAudioManager.connectToBluetoothSpeaker(app, device) { _, msg ->
+            viewModelScope.launch {
+                _uiState.update {
+                    it.copy(
+                        isConnectingBluetooth = false,
+                        statusToastMessage = msg
+                    )
+                }
+                delay(1800)
+                refreshAudioOutputState(loadPaired = true)
+            }
+        }
+    }
+
+    fun openSystemAudioOutputSwitcher() {
+        val ok = BluetoothAudioManager.openSystemOutputSwitcher(getApplication())
+        if (!ok) {
+            _uiState.update { it.copy(statusToastMessage = "Откройте настройки Bluetooth в системе Android") }
+        }
+    }
+
+    fun openSystemBluetoothSettings() {
+        val ok = BluetoothAudioManager.openBluetoothSettings(getApplication())
+        if (!ok) {
+            _uiState.update { it.copy(statusToastMessage = "Не удалось открыть системные настройки Bluetooth") }
         }
     }
 
@@ -496,12 +811,21 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             action = MediaNotificationService.ACTION_START_FOREGROUND
         }
         try {
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            if (BuildConfig.IS_CAR_EDITION && isAppInForeground) {
+                // На Android 9 ГУ при активном окне startService() не запускает жёсткий таймер убийства FGS
+                try {
+                    app.startService(intent)
+                } catch (_: Throwable) {
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                        app.startForegroundService(intent)
+                    }
+                }
+            } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
                 app.startForegroundService(intent)
             } else {
                 app.startService(intent)
             }
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     private fun loadSavedPreferences() {
@@ -600,9 +924,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     }
                 } else {
                     progressJob?.cancel()
-                    if (_uiState.value.rememberPlayback && _uiState.value.currentSong != null) {
-                        prefs.edit().putLong("lastPositionMs", exoPlayer.currentPosition).apply()
-                    }
+                    persistPlaybackSnapshotNow()
                 }
             }
 
@@ -655,9 +977,23 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun bindAudioSession(sessionId: Int) {
-        if (sessionId > 0 && sessionId != lastBoundSessionId) {
+        if (sessionId <= 0) return
+        if (_uiState.value.isExternalEqSafeModeActive) {
+            // В безопасном режиме (когда на ГУ установлен Poweramp Equalizer и др.):
+            // 1) Не вешаем системный AudioEffect на audioSessionId плеера
+            // 2) Не рассылаем ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION (иначе Poweramp перехватит и может заглушить поток через DVC)
+            // Встроенный программный 10-полосный DSP работает напрямую в PCM-потоке ExoPlayer без конфликтов!
+            applyCurrentEqStateToProcessors(persistAndSyncGlobal = false)
+            return
+        }
+        if (sessionId != lastBoundSessionId) {
             lastBoundSessionId = sessionId
             val context = getApplication<Application>()
+            if (equalizerManager == null) {
+                try {
+                    equalizerManager = EqualizerManager(sessionId, manageGlobalSessionZero = false)
+                } catch (_: Throwable) {}
+            }
             equalizerManager?.registerAudioSessionId(sessionId, context)
             applyCurrentEqStateToProcessors(persistAndSyncGlobal = false)
 
@@ -692,20 +1028,33 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private fun startProgressTracker() {
         progressJob?.cancel()
         progressJob = viewModelScope.launch {
-            var tickCount = 0
-            while (isActive) {
-                val pos = exoPlayer.currentPosition
-                _uiState.update {
-                    it.copy(
-                        currentPositionMs = pos,
-                        durationMs = exoPlayer.duration.coerceAtLeast(0)
-                    )
+            var lastSaveTimeMs = 0L
+            while (isActive && exoPlayer.isPlaying) {
+                val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                val dur = exoPlayer.duration.coerceAtLeast(0L)
+                if (isAppInForeground) {
+                    _uiState.update { st ->
+                        if (st.currentPositionMs == pos && (dur == 0L || st.durationMs == dur)) {
+                            st
+                        } else {
+                            st.copy(
+                                currentPositionMs = pos,
+                                durationMs = if (dur > 0L) dur else st.durationMs
+                            )
+                        }
+                    }
                 }
-                if (tickCount % 8 == 0 && _uiState.value.rememberPlayback && _uiState.value.currentSong != null) {
+                val now = System.currentTimeMillis()
+                if (now - lastSaveTimeMs >= 6000L && _uiState.value.currentSong != null) {
+                    lastSaveTimeMs = now
                     prefs.edit().putLong("lastPositionMs", pos).apply()
                 }
-                tickCount++
-                delay(500)
+                val intervalMs = when {
+                    !isAppInForeground -> 5000L
+                    _uiState.value.isFullPlayerOpen -> 1000L
+                    else -> 2500L
+                }
+                delay(intervalMs)
             }
         }
     }
@@ -767,64 +1116,126 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     fun loadSongs() {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
-            val savedAccounts = streamingAccountRepo.loadSavedAccounts()
-            val activeAccId = streamingAccountRepo.getActiveAccountId()
-            val activeAccount = savedAccounts.firstOrNull { it.id == activeAccId }
+            try {
+                val loadedData = withContext(Dispatchers.IO) {
+                    val savedAccounts = streamingAccountRepo.loadSavedAccounts()
+                    val activeAccId = streamingAccountRepo.getActiveAccountId()
+                    val activeAccount = savedAccounts.firstOrNull { it.id == activeAccId }
 
-            // Если выбран стриминг-аккаунт — показываем строго его треки; иначе — локальные файлы / USB
-            val baseSongs = if (activeAccount != null) {
-                activeAccount.tracks
-            } else {
-                val rawList = repository.loadDeviceSongs()
-                val legacyYandex = if (savedAccounts.isEmpty()) withContext(Dispatchers.IO) { loadYandexStreamCache() } else emptyList()
-                (legacyYandex + rawList).distinctBy { it.id }
-            }
+                    // Если выбран стриминг-аккаунт — показываем строго его треки; иначе — локальные файлы / USB
+                    val baseSongs = if (activeAccount != null) {
+                        activeAccount.tracks
+                    } else {
+                        val rawList = repository.loadDeviceSongs()
+                        val legacyYandex = if (savedAccounts.isEmpty()) loadYandexStreamCache() else emptyList()
+                        (legacyYandex + rawList).distinctBy { it.id }
+                    }
 
-            val mergedRaw = trackDatabase.applyRecordsToSongs(baseSongs)
-            val loadedPlaylists = repository.loadUserPlaylists()
-            val listWithCovers = mergedRaw.map { song ->
-                if (song.coverUrl == null && (song.albumArtUri == null || song.albumArtUri.toString().isBlank())) {
-                    val gen = coverArtRepository.generateProceduralCover(song.id, song.title, song.artist)
-                    song.copy(coverUrl = gen.toString())
-                } else {
-                    song
+                    val mergedRaw = trackDatabase.applyRecordsToSongs(baseSongs)
+                    val loadedPlaylists = repository.loadUserPlaylists()
+                    val listWithCovers = mergedRaw.map { song ->
+                        if (song.coverUrl == null && (song.albumArtUri == null || song.albumArtUri.toString().isBlank())) {
+                            val gen = coverArtRepository.generateProceduralCover(song.id, song.title, song.artist)
+                            song.copy(coverUrl = gen.toString())
+                        } else {
+                            song
+                        }
+                    }
+
+                    val sortedFiltered = recomputeFilteredSongs(listWithCovers)
+                    val tagsList = collectUniqueTags(listWithCovers)
+                    val savedSnapshot = loadSavedQueueSnapshot()
+
+                    // Собираем индекс всех известных треков (текущая библиотека + стриминг-аккаунты) для точного восстановления очереди
+                    val allKnownById = HashMap<Long, Song>(listWithCovers.size + 64)
+                    savedAccounts.forEach { acc -> acc.tracks.forEach { allKnownById[it.id] = it } }
+                    listWithCovers.forEach { allKnownById[it.id] = it }
+
+                    val restoredQueue = if (savedSnapshot != null && savedSnapshot.songIds.isNotEmpty()) {
+                        savedSnapshot.songIds.mapNotNull { id -> allKnownById[id] }
+                    } else {
+                        emptyList()
+                    }
+                    val restoredSong = if (savedSnapshot != null && savedSnapshot.currentSongId != -1L) {
+                        restoredQueue.firstOrNull { it.id == savedSnapshot.currentSongId }
+                            ?: allKnownById[savedSnapshot.currentSongId]
+                            ?: savedSnapshot.fallbackCurrentSong
+                    } else {
+                        null
+                    }
+                    val finalQueue = when {
+                        restoredQueue.isNotEmpty() -> {
+                            if (restoredSong != null && restoredQueue.none { it.id == restoredSong.id }) {
+                                listOf(restoredSong) + restoredQueue
+                            } else {
+                                restoredQueue
+                            }
+                        }
+                        else -> sortedFiltered
+                    }
+                    val finalQueueTitle = if (restoredQueue.isNotEmpty() && savedSnapshot != null) {
+                        savedSnapshot.queueTitle.ifBlank { "Все треки" }
+                    } else {
+                        "Все треки"
+                    }
+
+                    object {
+                        val accounts = savedAccounts
+                        val activeAccountId = activeAccId
+                        val songs = listWithCovers
+                        val filtered = sortedFiltered
+                        val playlists = loadedPlaylists
+                        val tags = tagsList
+                        val queue = finalQueue
+                        val queueTitle = finalQueueTitle
+                        val song = restoredSong
+                        val snapshot = savedSnapshot
+                    }
                 }
-            }
 
-            val sortedFiltered = recomputeFilteredSongs(listWithCovers)
-            val tagsList = collectUniqueTags(listWithCovers)
+                val restoredPos = if (loadedData.song != null) (loadedData.snapshot?.positionMs ?: 0L) else 0L
+                pendingResumePositionMs = restoredPos
 
-            val lastSongId = prefs.getLong("lastSongId", -1L)
-            val lastPos = prefs.getLong("lastPositionMs", 0L)
-            val restoredSong = if (_uiState.value.rememberPlayback && lastSongId != -1L) {
-                sortedFiltered.firstOrNull { it.id == lastSongId }
-            } else null
-
-            _uiState.update {
-                it.copy(
-                    songs = listWithCovers,
-                    filteredSongs = sortedFiltered,
-                    availableTags = tagsList,
-                    streamingAccounts = savedAccounts,
-                    activeAccountId = activeAccId,
-                    userPlaylists = loadedPlaylists,
-                    currentSong = restoredSong ?: it.currentSong ?: sortedFiltered.firstOrNull(),
-                    currentPositionMs = if (restoredSong != null) lastPos else 0L,
-                    durationMs = restoredSong?.durationMs ?: (sortedFiltered.firstOrNull()?.durationMs ?: 0L),
-                    isLoading = false
-                )
-            }
-            MediaNotificationService.syncLibraryCatalog(listWithCovers, loadedPlaylists, savedAccounts)
-
-            val lazySchemes = setOf("yandex", "vk", "soundcloud", "streamquery")
-            if (restoredSong != null && lastPos > 0 && restoredSong.contentUri.scheme !in lazySchemes) {
-                try {
-                    exoPlayer.setMediaItem(buildRichMediaItem(restoredSong))
-                    exoPlayer.prepare()
-                    exoPlayer.seekTo(lastPos)
-                } catch (e: Exception) {
-                    e.printStackTrace()
+                _uiState.update {
+                    it.copy(
+                        songs = loadedData.songs,
+                        filteredSongs = loadedData.filtered,
+                        playbackQueue = loadedData.queue,
+                        playbackQueueTitle = loadedData.queueTitle,
+                        availableTags = loadedData.tags,
+                        streamingAccounts = loadedData.accounts,
+                        activeAccountId = loadedData.activeAccountId,
+                        userPlaylists = loadedData.playlists,
+                        currentSong = loadedData.song ?: it.currentSong ?: loadedData.queue.firstOrNull(),
+                        currentPositionMs = restoredPos,
+                        durationMs = loadedData.song?.durationMs ?: (loadedData.queue.firstOrNull()?.durationMs ?: 0L),
+                        isShuffle = loadedData.snapshot?.isShuffle ?: it.isShuffle,
+                        repeatMode = loadedData.snapshot?.repeatMode ?: it.repeatMode,
+                        isLoading = false
+                    )
                 }
+                MediaNotificationService.syncLibraryCatalog(loadedData.songs, loadedData.playlists, loadedData.accounts)
+
+                // При запуске подготавливаем в ExoPlayer только локальные файлы (file/content).
+                // Стриминг (http/https/yandex/vk/soundcloud) загружаем строго по нажатию Play,
+                // чтобы сеть/кэш не могли уронить приложение сразу при старте на ГУ.
+                val restoredSong = loadedData.song
+                val restoredScheme = restoredSong?.contentUri?.scheme?.lowercase()
+                val isLocalUri = restoredScheme == "file" || restoredScheme == "content"
+                if (restoredSong != null && isLocalUri && exoPlayer.playbackState == Player.STATE_IDLE) {
+                    try {
+                        exoPlayer.setMediaItem(buildRichMediaItem(restoredSong))
+                        exoPlayer.prepare()
+                        if (restoredPos > 0L) {
+                            exoPlayer.seekTo(restoredPos)
+                        }
+                    } catch (e: Throwable) {
+                        e.printStackTrace()
+                    }
+                }
+            } catch (t: Throwable) {
+                t.printStackTrace()
+                _uiState.update { it.copy(isLoading = false) }
             }
         }
     }
@@ -900,7 +1311,10 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     private fun prefetchNextStreamingTrack(currentSong: Song) {
         prefetchJob?.cancel()
-        val list = _uiState.value.filteredSongs
+        // На автомобильных ГУ (Car Edition) отключаем фоновую предзагрузку следующего трека,
+        // чтобы исключить конкуренцию за SimpleCache/RAM/CPU во время потокового воспроизведения
+        if (BuildConfig.IS_CAR_EDITION) return
+        val list = _uiState.value.playbackQueue.ifEmpty { _uiState.value.filteredSongs }
         if (list.size < 2) return
         val curIdx = list.indexOfFirst { it.id == currentSong.id }
         val nextSong = if (curIdx != -1 && curIdx + 1 < list.size) list[curIdx + 1] else list.firstOrNull() ?: return
@@ -974,7 +1388,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         direction: Int = lastSkipDirection,
         offlineOnly: Boolean = false
     ): Song? {
-        val list = _uiState.value.filteredSongs
+        val list = _uiState.value.playbackQueue.ifEmpty { _uiState.value.filteredSongs }
         if (list.isEmpty()) return null
         val step = if (direction < 0) -1 else 1
         val startIdx = list.indexOfFirst { it.id == fromSong.id }.let { if (it == -1) 0 else it }
@@ -996,7 +1410,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun handleStreamingPlaybackFailure(failedSong: Song, reason: String) {
-        val list = _uiState.value.filteredSongs
+        val list = _uiState.value.playbackQueue.ifEmpty { _uiState.value.filteredSongs }
         consecutiveStreamSkipCount++
         val looksOffline = !isNetworkAvailable() ||
             consecutiveStreamSkipCount >= 2 ||
@@ -1064,11 +1478,41 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun playSong(song: Song, isAutoNavigation: Boolean = false) {
+    fun playSong(
+        song: Song,
+        isAutoNavigation: Boolean = false,
+        explicitQueue: List<Song>? = null,
+        queueTitle: String? = null,
+        startPositionMs: Long = 0L
+    ) {
         streamResolveJob?.cancel()
         if (!isAutoNavigation) {
             consecutiveStreamSkipCount = 0
         }
+        pendingResumePositionMs = startPositionMs.coerceAtLeast(0L)
+
+        // Обновляем активную очередь воспроизведения, чтобы она точно сохранялась и восстанавливалась
+        _uiState.update { st ->
+            when {
+                explicitQueue != null && explicitQueue.isNotEmpty() -> {
+                    val normalizedQueue = if (explicitQueue.any { it.id == song.id }) explicitQueue else listOf(song) + explicitQueue
+                    st.copy(
+                        playbackQueue = normalizedQueue,
+                        playbackQueueTitle = queueTitle ?: st.playbackQueueTitle
+                    )
+                }
+                !isAutoNavigation && (st.playbackQueue.isEmpty() || st.playbackQueue.none { it.id == song.id }) -> {
+                    val base = st.filteredSongs.ifEmpty { st.songs }
+                    val normalizedQueue = if (base.any { it.id == song.id }) base else listOf(song) + base
+                    st.copy(
+                        playbackQueue = normalizedQueue,
+                        playbackQueueTitle = queueTitle ?: "Все треки"
+                    )
+                }
+                else -> st
+            }
+        }
+
         val appCtx = getApplication<Application>()
         val scheme = song.contentUri.scheme?.lowercase()
         val cacheKey = StreamCacheManager.cacheKeyForSong(song)
@@ -1078,7 +1522,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             !cacheKey.isNullOrBlank() &&
             StreamCacheManager.isTrackFullyCached(appCtx, cacheKey)
         ) {
-            startPlaybackWithUri(song, Uri.parse("https://cache.local/$cacheKey"))
+            startPlaybackWithUri(song, Uri.parse("https://cache.local/$cacheKey"), startPositionMs)
             prefetchNextStreamingTrack(song)
             return
         }
@@ -1104,6 +1548,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         statusToastMessage = "Нет сети: трек только онлайн. Скачайте нужные треки (⬇) для работы без интернета."
                     )
                 }
+                persistPlaybackSnapshotNow()
             }
             return
         }
@@ -1117,11 +1562,12 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 it.copy(
                     currentSong = song,
                     isPlaying = false,
-                    currentPositionMs = 0,
+                    currentPositionMs = startPositionMs.coerceAtLeast(0L),
                     durationMs = song.durationMs,
                     statusToastMessage = "Потоковая загрузка: ${song.artist} — ${song.title}..."
                 )
             }
+            persistPlaybackSnapshotNow()
 
             streamResolveJob = viewModelScope.launch {
                 val savedToken = resolveActiveYandexToken()
@@ -1138,7 +1584,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     return@launch
                 }
 
-                startPlaybackWithUri(song, Uri.parse(directUrl))
+                startPlaybackWithUri(song, Uri.parse(directUrl), startPositionMs)
                 prefetchNextStreamingTrack(song)
             }
             return
@@ -1149,11 +1595,12 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 it.copy(
                     currentSong = song,
                     isPlaying = false,
-                    currentPositionMs = 0,
+                    currentPositionMs = startPositionMs.coerceAtLeast(0L),
                     durationMs = song.durationMs,
                     statusToastMessage = "Подключение к потоку: ${song.artist} — ${song.title}..."
                 )
             }
+            persistPlaybackSnapshotNow()
 
             streamResolveJob = viewModelScope.launch {
                 val resolvedResult = streamingAccountRepo.resolveLazyStreamUrl(song)
@@ -1163,20 +1610,23 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     handleStreamingPlaybackFailure(song, reason)
                     return@launch
                 }
-                startPlaybackWithUri(song, Uri.parse(directUrl))
+                startPlaybackWithUri(song, Uri.parse(directUrl), startPositionMs)
                 prefetchNextStreamingTrack(song)
             }
             return
         }
 
-        startPlaybackWithUri(song, song.contentUri)
+        startPlaybackWithUri(song, song.contentUri, startPositionMs)
         if (scheme == "http" || scheme == "https") {
             prefetchNextStreamingTrack(song)
         }
     }
 
-    private fun startPlaybackWithUri(song: Song, playableUri: Uri) {
+    private fun startPlaybackWithUri(song: Song, playableUri: Uri, startPositionMs: Long = 0L) {
         try {
+            // Сначала освобождаем Session 0 глобального эквалайзера ДО открытия AudioTrack на Android 9 ГУ,
+            // чтобы автомобильный Audio HAL не заглушил наш поток из-за конфликта аудиоэффектов
+            GlobalEqualizerService.notifyInternalPlaybackState(getApplication(), true)
             requestNavigatorAwareAudioFocus()
             isDuckedByNavigator = false
             pausedByAudioFocus = false
@@ -1184,6 +1634,10 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             val mediaItem = buildRichMediaItem(song, playableUri)
             exoPlayer.setMediaItem(mediaItem)
             exoPlayer.prepare()
+            if (startPositionMs > 0L) {
+                exoPlayer.seekTo(startPositionMs)
+            }
+            pendingResumePositionMs = 0L
 
             if (_uiState.value.fadeInOut) {
                 exoPlayer.volume = 0.0f
@@ -1215,12 +1669,14 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             _uiState.update { state ->
                 val updatedSongs = state.songs.map { if (it.id == song.id) updatedSong else it }
                 val updatedFiltered = state.filteredSongs.map { if (it.id == song.id) updatedSong else it }
+                val updatedQueue = state.playbackQueue.map { if (it.id == song.id) updatedSong else it }
                 state.copy(
                     songs = updatedSongs,
                     filteredSongs = updatedFiltered,
+                    playbackQueue = updatedQueue,
                     currentSong = updatedSong,
                     isPlaying = true,
-                    currentPositionMs = 0,
+                    currentPositionMs = startPositionMs.coerceAtLeast(0L),
                     durationMs = updatedSong.durationMs
                 )
             }
@@ -1232,9 +1688,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 true
             )
 
-            if (_uiState.value.rememberPlayback) {
-                prefs.edit().putLong("lastSongId", song.id).putLong("lastPositionMs", 0L).apply()
-            }
+            persistPlaybackSnapshotNow()
 
             if (_uiState.value.isAutoEqEnabled) {
                 autoApplyEqPresetForSong(updatedSong)
@@ -1248,12 +1702,12 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         if (exoPlayer.isPlaying) {
             pausedByAudioFocus = false
             exoPlayer.pause()
-            if (_uiState.value.rememberPlayback) {
-                prefs.edit().putLong("lastPositionMs", exoPlayer.currentPosition).apply()
-            }
+            persistPlaybackSnapshotNow()
         } else {
-            if (exoPlayer.playbackState == Player.STATE_IDLE && _uiState.value.currentSong != null) {
-                playSong(_uiState.value.currentSong!!)
+            val current = _uiState.value.currentSong
+            if (exoPlayer.playbackState == Player.STATE_IDLE && current != null) {
+                val resumePos = pendingResumePositionMs.takeIf { it > 0L } ?: _uiState.value.currentPositionMs
+                playSong(current, isAutoNavigation = true, startPositionMs = resumePos)
             } else {
                 requestNavigatorAwareAudioFocus()
                 isDuckedByNavigator = false
@@ -1267,14 +1721,12 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     fun seekTo(positionMs: Long) {
         exoPlayer.seekTo(positionMs)
         _uiState.update { it.copy(currentPositionMs = positionMs) }
-        if (_uiState.value.rememberPlayback) {
-            prefs.edit().putLong("lastPositionMs", positionMs).apply()
-        }
+        persistPlaybackSnapshotNow()
     }
 
     fun nextSong() {
         val state = _uiState.value
-        val list = state.filteredSongs
+        val list = state.playbackQueue.ifEmpty { state.filteredSongs }
         if (list.isEmpty()) return
         lastSkipDirection = 1
 
@@ -1295,7 +1747,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun prevSong() {
         val state = _uiState.value
-        val list = state.filteredSongs
+        val list = state.playbackQueue.ifEmpty { state.filteredSongs }
         if (list.isEmpty()) return
         lastSkipDirection = -1
 
@@ -1311,6 +1763,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun toggleShuffle() {
         _uiState.update { it.copy(isShuffle = !it.isShuffle) }
+        persistPlaybackSnapshotNow()
     }
 
     fun toggleRepeat() {
@@ -1320,6 +1773,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             RepeatMode.ONE -> RepeatMode.NONE
         }
         _uiState.update { it.copy(repeatMode = nextMode) }
+        persistPlaybackSnapshotNow()
     }
 
     fun onSearchQueryChanged(query: String) {
@@ -1501,12 +1955,23 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun toggleGlobalEqForExternal(enabled: Boolean) {
-        GlobalEqualizerService.setGlobalEqEnabledInPrefs(getApplication(), enabled)
+        val app = getApplication<Application>()
+        if (enabled && _uiState.value.isExternalEqSafeModeActive) {
+            // Пользователь явно включает наш системный EQ поверх стороннего — отключаем безопасный режим с предупреждением
+            GlobalEqualizerService.setExternalEqSafeModePrefEnabled(app, false)
+            refreshExternalEqualizerDetection(applyNow = false)
+        }
+        GlobalEqualizerService.setGlobalEqEnabledInPrefs(app, enabled)
+        val extEq = _uiState.value.detectedExternalEqName
         _uiState.update {
             it.copy(
                 isGlobalEqForExternalEnabled = enabled,
                 statusToastMessage = if (enabled) {
-                    "🎛️ Системный эквалайзер включён (Я.Навигатор / Я.Музыка / Session 0)"
+                    if (extEq != null) {
+                        "⚠️ Системный EQ включён, но активен $extEq — при пропадании звука включите безопасный режим"
+                    } else {
+                        "🎛️ Системный эквалайзер включён (Я.Навигатор / Я.Музыка / Session 0)"
+                    }
                 } else {
                     "Системный эквалайзер для сторонних приложений отключён"
                 }
@@ -1514,10 +1979,10 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
         if (enabled) {
             applyCurrentEqStateToProcessors(persistAndSyncGlobal = true)
-            GlobalEqualizerService.startOrSync(getApplication())
-            GlobalEqualizerService.notifyInternalPlaybackState(getApplication(), exoPlayer.isPlaying)
+            GlobalEqualizerService.startOrSync(app)
+            GlobalEqualizerService.notifyInternalPlaybackState(app, exoPlayer.isPlaying)
         } else {
-            GlobalEqualizerService.stop(getApplication())
+            GlobalEqualizerService.stop(app)
         }
     }
 
@@ -1545,6 +2010,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             st.isOnlineSearchOpen -> { openOnlineSearch(false); true }
             st.isStorageScannerOpen -> { openStorageScanner(false); true }
             st.isAccountsModalOpen -> { openAccountsModal(false); true }
+            st.isBluetoothDialogOpen -> { openBluetoothDialog(false); true }
             st.availableUpdate != null && !st.isDownloadingUpdate -> { dismissUpdateDialog(); true }
             st.isEqualizerOpen -> { closeEqualizer(); true }
             st.isFullPlayerOpen -> { closeFullPlayer(); true }
@@ -2334,7 +2800,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
         if (folderSongs.isNotEmpty()) {
             val first = folderSongs.first()
-            playSong(first)
+            playSong(first, explicitQueue = folderSongs, queueTitle = "Папка: $folderName")
             _uiState.update {
                 it.copy(
                     statusToastMessage = "▶ Воспроизведение папки «$folderName» (" + folderSongs.size + " треков)",
@@ -2448,7 +2914,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val pl = _uiState.value.userPlaylists.find { it.id == playlistId } ?: return
         val plSongs = pl.songIds.mapNotNull { id -> _uiState.value.songs.find { it.id == id } }
         if (plSongs.isNotEmpty()) {
-            playSong(plSongs.first())
+            playSong(plSongs.first(), explicitQueue = plSongs, queueTitle = "Плейлист: ${pl.name}")
             _uiState.update {
                 it.copy(
                     statusToastMessage = "▶ Воспроизведение плейлиста «" + pl.name + "» (" + plSongs.size + " треков)",
@@ -3317,6 +3783,8 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     override fun onCleared() {
+        persistPlaybackSnapshotNow(forceSync = true)
+        queueSaveJob?.cancel()
         streamResolveJob?.cancel()
         prefetchJob?.cancel()
         abandonAudioFocus()

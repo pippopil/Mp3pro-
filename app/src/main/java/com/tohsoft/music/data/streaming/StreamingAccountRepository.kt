@@ -55,37 +55,90 @@ class StreamingAccountRepository(private val context: Context) {
         prefs.edit().putString("active_account_id", accountId).apply()
     }
 
-    fun loadSavedAccounts(): List<StreamingAccount> {
-        val raw = prefs.getString("accounts_json", null) ?: return emptyList()
+    private val tracksFile: java.io.File
+        get() = java.io.File(context.applicationContext.filesDir, "streaming_accounts_tracks.json")
+
+    private fun parseTracksArray(tracksArr: JSONArray?, providerId: String): List<Song> {
+        if (tracksArr == null) return emptyList()
+        val songs = ArrayList<Song>(tracksArr.length())
+        for (j in 0 until tracksArr.length()) {
+            val t = tracksArr.optJSONObject(j) ?: continue
+            songs.add(
+                Song(
+                    id = t.optLong("id"),
+                    title = t.optString("title", "Трек"),
+                    artist = t.optString("artist", "Исполнитель"),
+                    album = t.optString("album", "Стриминг"),
+                    durationMs = t.optLong("durationMs", 180000L),
+                    contentUri = Uri.parse(t.optString("uri", "")),
+                    coverUrl = t.optString("coverUrl").takeIf { it.isNotBlank() },
+                    genre = t.optString("genre", "Streaming"),
+                    folder = t.optString("folder", "Streaming"),
+                    isBuiltIn = false,
+                    streamingProvider = providerId
+                )
+            )
+        }
+        return songs
+    }
+
+    private fun loadTracksMapFromFile(): JSONObject {
         return try {
-            val arr = JSONArray(raw)
-            val list = mutableListOf<StreamingAccount>()
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val tracksArr = obj.optJSONArray("tracks") ?: JSONArray()
-                val songs = mutableListOf<Song>()
-                for (j in 0 until tracksArr.length()) {
-                    val t = tracksArr.optJSONObject(j) ?: continue
-                    songs.add(
-                        Song(
-                            id = t.optLong("id"),
-                            title = t.optString("title", "Трек"),
-                            artist = t.optString("artist", "Исполнитель"),
-                            album = t.optString("album", "Стриминг"),
-                            durationMs = t.optLong("durationMs", 180000L),
-                            contentUri = Uri.parse(t.optString("uri", "")),
-                            coverUrl = t.optString("coverUrl").takeIf { it.isNotBlank() },
-                            genre = t.optString("genre", "Streaming"),
-                            folder = t.optString("folder", "Streaming"),
-                            isBuiltIn = false,
-                            streamingProvider = obj.optString("providerId")
+            val f = tracksFile
+            if (!f.exists() || f.length() == 0L) return JSONObject()
+            JSONObject(f.readText(Charsets.UTF_8))
+        } catch (_: Throwable) {
+            JSONObject()
+        }
+    }
+
+    fun loadSavedAccounts(): List<StreamingAccount> {
+        return try {
+            val metaRaw = try {
+                prefs.getString("accounts_meta_json", null)
+            } catch (_: Throwable) {
+                null
+            }
+            if (!metaRaw.isNullOrBlank()) {
+                val metaArr = JSONArray(metaRaw)
+                val tracksByAccount = loadTracksMapFromFile()
+                val list = mutableListOf<StreamingAccount>()
+                for (i in 0 until metaArr.length()) {
+                    val obj = metaArr.optJSONObject(i) ?: continue
+                    val accId = obj.optString("id")
+                    val provId = obj.optString("providerId")
+                    val songs = parseTracksArray(tracksByAccount.optJSONArray(accId), provId)
+                    list.add(
+                        StreamingAccount(
+                            id = accId,
+                            providerId = provId,
+                            displayName = obj.optString("displayName"),
+                            credential = obj.optString("credential"),
+                            addedAt = obj.optLong("addedAt"),
+                            tracks = songs
                         )
                     )
                 }
+                return list
+            }
+
+            // Плавная миграция старого формата accounts_json (где сотни треков лежали внутри EncryptedSharedPreferences)
+            val legacyRaw = try {
+                prefs.getString("accounts_json", null)
+            } catch (_: Throwable) {
+                null
+            } ?: return emptyList()
+
+            val arr = JSONArray(legacyRaw)
+            val list = mutableListOf<StreamingAccount>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val provId = obj.optString("providerId")
+                val songs = parseTracksArray(obj.optJSONArray("tracks"), provId)
                 list.add(
                     StreamingAccount(
                         id = obj.optString("id"),
-                        providerId = obj.optString("providerId"),
+                        providerId = provId,
                         displayName = obj.optString("displayName"),
                         credential = obj.optString("credential"),
                         addedAt = obj.optLong("addedAt"),
@@ -93,43 +146,64 @@ class StreamingAccountRepository(private val context: Context) {
                     )
                 )
             }
+            if (list.isNotEmpty()) {
+                saveAccounts(list)
+            }
             list
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             emptyList()
         }
     }
 
     private fun saveAccounts(accounts: List<StreamingAccount>) {
-        val arr = JSONArray()
-        accounts.forEach { acc ->
-            val tracksArr = JSONArray()
-            acc.tracks.forEach { s ->
-                tracksArr.put(
+        try {
+            val metaArr = JSONArray()
+            val tracksRoot = JSONObject()
+            accounts.forEach { acc ->
+                val tracksArr = JSONArray()
+                acc.tracks.forEach { s ->
+                    tracksArr.put(
+                        JSONObject().apply {
+                            put("id", s.id)
+                            put("title", s.title)
+                            put("artist", s.artist)
+                            put("album", s.album)
+                            put("durationMs", s.durationMs)
+                            put("uri", s.contentUri.toString())
+                            put("coverUrl", s.coverUrl ?: "")
+                            put("genre", s.genre)
+                            put("folder", s.folder)
+                        }
+                    )
+                }
+                tracksRoot.put(acc.id, tracksArr)
+                metaArr.put(
                     JSONObject().apply {
-                        put("id", s.id)
-                        put("title", s.title)
-                        put("artist", s.artist)
-                        put("album", s.album)
-                        put("durationMs", s.durationMs)
-                        put("uri", s.contentUri.toString())
-                        put("coverUrl", s.coverUrl ?: "")
-                        put("genre", s.genre)
-                        put("folder", s.folder)
+                        put("id", acc.id)
+                        put("providerId", acc.providerId)
+                        put("displayName", acc.displayName)
+                        put("credential", acc.credential)
+                        put("addedAt", acc.addedAt)
                     }
                 )
             }
-            arr.put(
-                JSONObject().apply {
-                    put("id", acc.id)
-                    put("providerId", acc.providerId)
-                    put("displayName", acc.displayName)
-                    put("credential", acc.credential)
-                    put("addedAt", acc.addedAt)
-                    put("tracks", tracksArr)
-                }
-            )
+
+            // Атомарная запись каталога треков в отдельный файл (не перегружает EncryptedSharedPreferences на Android 9 ГУ)
+            val target = tracksFile
+            val tmp = java.io.File(target.parentFile, target.name + ".tmp")
+            tmp.writeText(tracksRoot.toString(), Charsets.UTF_8)
+            if (!tmp.renameTo(target)) {
+                target.writeText(tracksRoot.toString(), Charsets.UTF_8)
+                tmp.delete()
+            }
+
+            // В зашифрованных prefs храним только компактные метаданные и OAuth-токены (< 2 КБ)
+            prefs.edit()
+                .putString("accounts_meta_json", metaArr.toString())
+                .remove("accounts_json")
+                .apply()
+        } catch (_: Throwable) {
         }
-        prefs.edit().putString("accounts_json", arr.toString()).apply()
     }
 
     fun saveOrUpdateAccount(account: StreamingAccount) {

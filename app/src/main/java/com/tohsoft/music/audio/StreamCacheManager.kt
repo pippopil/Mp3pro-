@@ -104,14 +104,14 @@ object StreamCacheManager {
 
     private fun trimStreamCacheToBytes(context: Context, maxBytes: Long) {
         try {
-            val cache = getOrCreateCache(context)
+            val cache = getOrCreateCache(context) ?: return
             if (cache.cacheSpace > maxBytes) {
                 for (key in cache.keys.toList()) {
                     if (cache.cacheSpace <= maxBytes) break
                     cache.removeResource(key)
                 }
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
     }
 
@@ -192,17 +192,57 @@ object StreamCacheManager {
     }
 
     @Synchronized
-    fun getOrCreateCache(context: Context): SimpleCache {
+    fun resetCorruptedCache(context: Context) {
+        val appCtx = context.applicationContext
+        try {
+            simpleCache?.release()
+        } catch (_: Throwable) {
+        }
+        simpleCache = null
+        cacheDataSourceFactory = null
+        try {
+            val cacheDir = File(appCtx.cacheDir, "stream_audio_cache")
+            if (cacheDir.exists()) {
+                cacheDir.deleteRecursively()
+            }
+        } catch (_: Throwable) {
+        }
+        try {
+            appCtx.deleteDatabase("exoplayer_internal.db")
+            File(appCtx.cacheDir.parentFile, "databases").listFiles()?.forEach { f ->
+                if (f.name.startsWith("exoplayer_internal.db")) {
+                    f.delete()
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    @Synchronized
+    fun getOrCreateCache(context: Context): SimpleCache? {
         simpleCache?.let { return it }
         val appCtx = context.applicationContext
-        val cacheDir = File(appCtx.cacheDir, "stream_audio_cache").apply {
-            if (!exists()) mkdirs()
-        }
         val limitBytes = getLimitMb(appCtx).toLong() * 1024L * 1024L
-        val evictor = LeastRecentlyUsedCacheEvictor(limitBytes)
-        val dbProvider = StandaloneDatabaseProvider(appCtx)
-        return SimpleCache(cacheDir, evictor, dbProvider).also {
-            simpleCache = it
+
+        fun tryOpen(): SimpleCache {
+            val cacheDir = File(appCtx.cacheDir, "stream_audio_cache").apply {
+                if (!exists()) mkdirs()
+            }
+            val evictor = LeastRecentlyUsedCacheEvictor(limitBytes)
+            val dbProvider = StandaloneDatabaseProvider(appCtx)
+            return SimpleCache(cacheDir, evictor, dbProvider)
+        }
+
+        return try {
+            tryOpen().also { simpleCache = it }
+        } catch (_: Throwable) {
+            // Самовосстановление после аварийного завершения: сбрасываем повреждённый индекс/БД кэша и пробуем снова
+            resetCorruptedCache(appCtx)
+            try {
+                tryOpen().also { simpleCache = it }
+            } catch (_: Throwable) {
+                null
+            }
         }
     }
 
@@ -216,8 +256,9 @@ object StreamCacheManager {
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(25_000)
         val upstreamFactory = DefaultDataSource.Factory(appCtx, httpFactory)
+        val cache = getOrCreateCache(appCtx) ?: return upstreamFactory
         return CacheDataSource.Factory()
-            .setCache(getOrCreateCache(appCtx))
+            .setCache(cache)
             .setUpstreamDataSourceFactory(upstreamFactory)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
             .also { cacheDataSourceFactory = it }
@@ -249,7 +290,7 @@ object StreamCacheManager {
     fun isTrackFullyCached(context: Context, cacheKey: String?): Boolean {
         if (cacheKey.isNullOrBlank()) return false
         return try {
-            val cache = getOrCreateCache(context)
+            val cache = getOrCreateCache(context) ?: return false
             val contentLength = ContentMetadata.getContentLength(cache.getContentMetadata(cacheKey))
             if (contentLength != C.LENGTH_UNSET.toLong() && contentLength > 0L) {
                 val cached = cache.getCachedBytes(cacheKey, 0L, contentLength)
@@ -257,15 +298,15 @@ object StreamCacheManager {
             } else {
                 false
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             false
         }
     }
 
     fun getUsedBytes(context: Context): Long {
         return try {
-            getOrCreateCache(context).cacheSpace
-        } catch (_: Exception) {
+            getOrCreateCache(context)?.cacheSpace ?: 0L
+        } catch (_: Throwable) {
             0L
         }
     }
@@ -290,13 +331,14 @@ object StreamCacheManager {
 
     fun clearCache(context: Context): Boolean {
         return try {
-            val cache = getOrCreateCache(context)
+            val cache = getOrCreateCache(context) ?: return false
             for (key in cache.keys.toList()) {
                 cache.removeResource(key)
             }
             true
-        } catch (_: Exception) {
-            false
+        } catch (_: Throwable) {
+            resetCorruptedCache(context)
+            true
         }
     }
 
@@ -319,16 +361,11 @@ object StreamCacheManager {
 
     fun prefetchTrack(context: Context, directUrl: String, cacheKey: String) {
         if (directUrl.isBlank() || cacheKey.isBlank()) return
-        // На ГУ при свободном месте < 512 МБ полностью отключаем фоновую предзагрузку, чтобы не забивать память
-        if (BuildConfig.IS_CAR_EDITION) {
-            val freeMb = getAvailableStorageMb(context)
-            if (freeMb in 0 until CAR_LOW_STORAGE_GUARD_MB) {
-                return
-            }
-        }
+        // На автомобильных ГУ Android 9 отключаем параллельную фоновую предзагрузку, чтобы не блокировать eMMC и кэш
+        if (BuildConfig.IS_CAR_EDITION) return
         if (isTrackFullyCached(context, cacheKey)) return
         try {
-            val factory = buildCacheDataSourceFactory(context) as CacheDataSource.Factory
+            val factory = buildCacheDataSourceFactory(context) as? CacheDataSource.Factory ?: return
             val dataSource = factory.createDataSourceForDownloading()
             val dataSpec = DataSpec.Builder()
                 .setUri(directUrl)
@@ -338,7 +375,7 @@ object StreamCacheManager {
                 .build()
             val writer = CacheWriter(dataSource, dataSpec, null, null)
             writer.cache()
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
     }
 }

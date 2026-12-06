@@ -62,13 +62,48 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private var artworkLoadJob: Job? = null
     private var lastMetadataKey: String? = null
     private var lastPlaybackKey: String? = null
+    private var lastReportedPosMs: Long = -1L
+    private var lastReportedStateElapsedMs: Long = 0L
+    private var lastReportedIsPlaying: Boolean = false
     private var cachedArtworkKey: String? = null
     private var cachedArtworkBitmap: Bitmap? = null
     private var sensorManager: SensorManager? = null
     private var accelerometer: Sensor? = null
+    private var accelerometerRegistered: Boolean = false
     private var lastShakeTimestamp: Long = 0
     private val gravityFilter = FloatArray(3)
     private var gravityInitialized = false
+
+    private val bluetoothPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.refreshAudioOutputState(loadPaired = true)
+        if (!granted) {
+            Toast.makeText(
+                this,
+                "Без разрешения Bluetooth список сопряжённых колонок недоступен — откройте системный выбор вывода",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    private fun updateAccelerometerRegistration(enabled: Boolean) {
+        if (BuildConfig.IS_CAR_EDITION) return
+        val sm = sensorManager ?: return
+        val acc = accelerometer ?: return
+        if (enabled && !accelerometerRegistered) {
+            gravityInitialized = false
+            try {
+                sm.registerListener(this, acc, SensorManager.SENSOR_DELAY_NORMAL)
+                accelerometerRegistered = true
+            } catch (_: Exception) {}
+        } else if (!enabled && accelerometerRegistered) {
+            try {
+                sm.unregisterListener(this)
+            } catch (_: Exception) {}
+            accelerometerRegistered = false
+        }
+    }
 
     private val exportBackupLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -217,6 +252,10 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     if (!viewModel.handleBackNavigation()) {
                         navigateToCarHome()
                     }
+                }
+
+                LaunchedEffect(uiState.shakeToSkip) {
+                    updateAccelerometerRegistration(uiState.shakeToSkip)
                 }
 
                 LaunchedEffect(uiState.pendingInstallApkPath) {
@@ -441,12 +480,26 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     onSaveDiagnosticLog = { viewModel.saveDiagnosticLogToDownload() },
                     onDownloadYandexTrack = { song -> viewModel.downloadSingleYandexTrack(song) },
                     onToggleGlobalEqForExternal = { enabled -> viewModel.toggleGlobalEqForExternal(enabled) },
+                    onToggleExternalEqSafeMode = { enabled -> viewModel.toggleExternalEqSafeMode(enabled) },
                     onNavigateBack = {
                         if (!viewModel.handleBackNavigation()) {
                             navigateToCarHome()
                         }
                     },
-                    onNavigateHome = { navigateToCarHome() }
+                    onNavigateHome = { navigateToCarHome() },
+                    onOpenBluetoothDialog = { viewModel.openBluetoothDialog(true) },
+                    onCloseBluetoothDialog = { viewModel.openBluetoothDialog(false) },
+                    onRefreshBluetooth = { viewModel.refreshAudioOutputState(loadPaired = true) },
+                    onConnectBluetoothDevice = { dev -> viewModel.connectToBluetoothDevice(dev) },
+                    onOpenSystemAudioOutput = { viewModel.openSystemAudioOutputSwitcher() },
+                    onOpenSystemBluetoothSettings = { viewModel.openSystemBluetoothSettings() },
+                    onRequestBluetoothPermission = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            bluetoothPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                        } else {
+                            viewModel.refreshAudioOutputState(loadPaired = true)
+                        }
+                    }
                 )
             }
         }
@@ -455,19 +508,14 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     override fun onResume() {
         super.onResume()
         viewModel.refreshStoragePermissions()
-        gravityInitialized = false
-        try {
-            accelerometer?.let {
-                sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
-            }
-        } catch (_: Exception) {}
+        viewModel.refreshAudioOutputState(loadPaired = viewModel.uiState.value.isBluetoothDialogOpen)
+        updateAccelerometerRegistration(viewModel.uiState.value.shakeToSkip)
     }
 
     override fun onPause() {
         super.onPause()
-        try {
-            sensorManager?.unregisterListener(this)
-        } catch (_: Exception) {}
+        updateAccelerometerRegistration(false)
+        viewModel.persistPlaybackSnapshotNow()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -575,6 +623,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     override fun onStop() {
         super.onStop()
+        viewModel.setAppForeground(false)
         val state = viewModel.uiState.value
         if (state.currentSong != null && state.isPlaying) {
             // Запускаем/поддерживаем Media3 MediaNotificationService в фоне на Android 14+
@@ -606,6 +655,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     override fun onStart() {
         super.onStart()
+        viewModel.setAppForeground(true)
         val intent = Intent(this, DynamicIslandOverlayService::class.java).apply {
             action = DynamicIslandOverlayService.ACTION_HIDE
         }
@@ -674,10 +724,20 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     state.isPlaying -> PlaybackStateCompat.STATE_PLAYING
                     else -> PlaybackStateCompat.STATE_PAUSED
                 }
-                val posSec = state.currentPositionMs / 1000L
-                val playbackKey = "${song?.id}:$playbackStateCode:$posSec"
-                if (playbackKey != lastPlaybackKey) {
+                val playbackKey = "${song?.id}:$playbackStateCode"
+                val nowElapsed = android.os.SystemClock.elapsedRealtime()
+                val extrapolatedPos = if (lastReportedPosMs >= 0L && lastReportedIsPlaying) {
+                    lastReportedPosMs + (nowElapsed - lastReportedStateElapsedMs).coerceAtLeast(0L)
+                } else {
+                    lastReportedPosMs
+                }
+                val seekJumped = lastReportedPosMs >= 0L &&
+                    kotlin.math.abs(state.currentPositionMs - extrapolatedPos) > 2500L
+                if (playbackKey != lastPlaybackKey || seekJumped) {
                     lastPlaybackKey = playbackKey
+                    lastReportedPosMs = state.currentPositionMs
+                    lastReportedStateElapsedMs = nowElapsed
+                    lastReportedIsPlaying = state.isPlaying
                     val actions = PlaybackStateCompat.ACTION_PLAY or
                         PlaybackStateCompat.ACTION_PAUSE or
                         PlaybackStateCompat.ACTION_PLAY_PAUSE or
@@ -739,17 +799,39 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             builder.putString(MediaMetadataCompat.METADATA_KEY_ART_URI, artUriStr)
             builder.putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_ICON_URI, artUriStr)
         }
-        if (artwork != null) {
+        if (artwork != null && !artwork.isRecycled) {
             builder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, artwork)
-            builder.putBitmap(MediaMetadataCompat.METADATA_KEY_ART, artwork)
-            builder.putBitmap(MediaMetadataCompat.METADATA_KEY_DISPLAY_ICON, artwork)
+            if (!BuildConfig.IS_CAR_EDITION) {
+                builder.putBitmap(MediaMetadataCompat.METADATA_KEY_ART, artwork)
+                builder.putBitmap(MediaMetadataCompat.METADATA_KEY_DISPLAY_ICON, artwork)
+            }
         }
-        carMediaSession?.setMetadata(builder.build())
+        try {
+            carMediaSession?.setMetadata(builder.build())
+        } catch (_: Throwable) {
+            // Защита от TransactionTooLargeException на Android 9 ГУ при большой обложке
+            try {
+                carMediaSession?.setMetadata(
+                    MediaMetadataCompat.Builder()
+                        .putString(MediaMetadataCompat.METADATA_KEY_MEDIA_ID, song.id.toString())
+                        .putString(MediaMetadataCompat.METADATA_KEY_TITLE, song.title)
+                        .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, song.artist)
+                        .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, song.album)
+                        .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, durationMs)
+                        .build()
+                )
+            } catch (_: Throwable) {}
+        }
     }
 
     private suspend fun loadArtworkBitmapForCar(song: Song): Bitmap? = withContext(Dispatchers.IO) {
         val rawBitmap: Bitmap? = try {
             val cover = song.coverUrl?.trim().orEmpty()
+            val decodeOpts = BitmapFactory.Options().apply {
+                if (BuildConfig.IS_CAR_EDITION) {
+                    inPreferredConfig = Bitmap.Config.RGB_565
+                }
+            }
             when {
                 cover.startsWith("http://") || cover.startsWith("https://") -> {
                     val conn = (URL(cover).openConnection() as HttpURLConnection).apply {
@@ -760,42 +842,47 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     }
                     try {
                         if (conn.responseCode in 200..299) {
-                            conn.inputStream.use { BitmapFactory.decodeStream(it) }
+                            conn.inputStream.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
                         } else null
                     } finally {
                         conn.disconnect()
                     }
                 }
                 cover.startsWith("content://") -> {
-                    contentResolver.openInputStream(Uri.parse(cover))?.use { BitmapFactory.decodeStream(it) }
+                    contentResolver.openInputStream(Uri.parse(cover))?.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
                 }
                 cover.startsWith("file://") -> {
-                    BitmapFactory.decodeFile(Uri.parse(cover).path)
+                    BitmapFactory.decodeFile(Uri.parse(cover).path, decodeOpts)
                 }
                 cover.startsWith("/") -> {
-                    BitmapFactory.decodeFile(cover)
+                    BitmapFactory.decodeFile(cover, decodeOpts)
                 }
                 else -> null
             } ?: song.albumArtUri?.let { uri ->
-                contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+                contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
 
         if (rawBitmap == null) return@withContext null
-        // Ограничиваем размер обложки до 512x512 для безопасной передачи по Binder / AVRCP на экран ГУ
-        val maxSide = 512
+        // Ограничиваем размер обложки для безопасной передачи по Binder / AVRCP на экран ГУ (256px на Car Edition)
+        val maxSide = if (BuildConfig.IS_CAR_EDITION) 256 else 512
         val w = rawBitmap.width
         val h = rawBitmap.height
         if (w <= maxSide && h <= maxSide) {
             rawBitmap
         } else {
-            val scale = maxSide.toFloat() / maxOf(w, h).toFloat()
-            val scaledW = (w * scale).toInt().coerceAtLeast(1)
-            val scaledH = (h * scale).toInt().coerceAtLeast(1)
-            Bitmap.createScaledBitmap(rawBitmap, scaledW, scaledH, true).also {
-                if (it != rawBitmap) rawBitmap.recycle()
+            try {
+                val scale = maxSide.toFloat() / maxOf(w, h).toFloat()
+                val scaledW = (w * scale).toInt().coerceAtLeast(1)
+                val scaledH = (h * scale).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(rawBitmap, scaledW, scaledH, true).also {
+                    if (it != rawBitmap) rawBitmap.recycle()
+                }
+            } catch (_: Throwable) {
+                rawBitmap.recycle()
+                null
             }
         }
     }

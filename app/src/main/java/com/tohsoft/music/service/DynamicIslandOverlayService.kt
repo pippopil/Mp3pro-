@@ -3,8 +3,10 @@ package com.tohsoft.music.service
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
@@ -12,6 +14,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -38,6 +41,24 @@ class DynamicIslandOverlayService : Service() {
     private var frogAnimator: ObjectAnimator? = null
     private var observedPlayer: Player? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var isScreenInteractive: Boolean = true
+    private var lastKnownIsPlaying: Boolean = false
+    private var screenReceiverRegistered: Boolean = false
+
+    private val screenStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    isScreenInteractive = false
+                    mainHandler.post { updatePlaybackAnimation(lastKnownIsPlaying) }
+                }
+                Intent.ACTION_SCREEN_ON -> {
+                    isScreenInteractive = true
+                    mainHandler.post { updatePlaybackAnimation(lastKnownIsPlaying) }
+                }
+            }
+        }
+    }
 
     private val playerListener = object : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -60,6 +81,16 @@ class DynamicIslandOverlayService : Service() {
     override fun onCreate() {
         super.onCreate()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        isScreenInteractive = pm?.isInteractive ?: true
+        try {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+            }
+            registerReceiver(screenStateReceiver, filter)
+            screenReceiverRegistered = true
+        } catch (_: Exception) {}
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -129,9 +160,13 @@ class DynamicIslandOverlayService : Service() {
     }
 
     private fun updatePlaybackAnimation(isPlaying: Boolean) {
+        lastKnownIsPlaying = isPlaying
+        val shouldAnimate = isPlaying && isScreenInteractive
+        val titleView = overlayLayout?.findViewWithTag<TextView>("island_title")
+        titleView?.isSelected = shouldAnimate
         val anim = frogAnimator ?: return
         try {
-            if (isPlaying) {
+            if (shouldAnimate) {
                 if (anim.isPaused) anim.resume() else if (!anim.isStarted) anim.start()
             } else {
                 if (anim.isRunning && !anim.isPaused) anim.pause()
@@ -268,10 +303,10 @@ class DynamicIslandOverlayService : Service() {
         pillLayout.addView(frogView)
 
         frogAnimator = ObjectAnimator.ofFloat(frogView, "translationY", 0f, -dp(3f).toFloat()).apply {
-            duration = 280
+            duration = 420
             repeatMode = ValueAnimator.REVERSE
             repeatCount = ValueAnimator.INFINITE
-            start()
+            if (isScreenInteractive) start()
         }
 
         // Блок названия трека и исполнителя
@@ -342,6 +377,12 @@ class DynamicIslandOverlayService : Service() {
     }
 
     override fun onDestroy() {
+        if (screenReceiverRegistered) {
+            try {
+                unregisterReceiver(screenStateReceiver)
+            } catch (_: Exception) {}
+            screenReceiverRegistered = false
+        }
         removeOverlay()
         super.onDestroy()
     }
