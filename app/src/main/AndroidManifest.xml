@@ -59,6 +59,7 @@
     <!-- Видимость сторонних системных эквалайзеров (Poweramp Equalizer и др.) для авто-защиты от конфликта звука -->
     <queries>
         <package android:name="com.maxmpz.equalizer" />
+        <package android:name="com.maxmpz.audioplayer" />
         <package android:name="com.pittvandewitt.wavelet" />
         <package android:name="me.timschneeberger.rootlessjamesdsp" />
         <package android:name="james.dsp" />
@@ -67,6 +68,12 @@
         <package android:name="com.jazibkhan.equalizer" />
         <package android:name="com.devdnua.equalizer" />
         <package android:name="com.devdnua.equalizer.free" />
+        <intent>
+            <action android:name="android.media.action.OPEN_AUDIO_EFFECT_CONTROL_SESSION" />
+        </intent>
+        <intent>
+            <action android:name="android.media.action.DISPLAY_AUDIO_EFFECT_CONTROL_PANEL" />
+        </intent>
     </queries>
 
     <application

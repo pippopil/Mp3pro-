@@ -133,12 +133,12 @@ data class PlayerUiState(
     val loudnessGain: Int = 0,
     val reverbPreset: Short = 0,
     val audioSessionId: Int = 0,
-    val isGlobalEqForExternalEnabled: Boolean = BuildConfig.IS_CAR_EDITION,
+    val isGlobalEqForExternalEnabled: Boolean = false,
     val globalEqServiceRunning: Boolean = false,
     val globalEqStatusText: String = "Глобальный микс (Session 0)",
     val detectedExternalEqName: String? = null,
     val isExternalEqSafeModeEnabled: Boolean = true,
-    val isExternalEqSafeModeActive: Boolean = false,
+    val isExternalEqSafeModeActive: Boolean = BuildConfig.IS_CAR_EDITION,
     // Visual Cover Art & Online Integration State
     val coverStyle: CoverStyle = CoverStyle.VINYL_RECORD,
     val isYandexModalOpen: Boolean = false,
@@ -478,17 +478,22 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     ) {
         val app = getApplication<Application>()
         val safePref = GlobalEqualizerService.isExternalEqSafeModePrefEnabled(app)
-        val safeActive = detected != null && safePref
+        val userExplicitSafe = prefs.getBoolean(GlobalEqualizerService.KEY_EXTERNAL_EQ_SAFE_MODE_USER_SET, false)
+        // В Car-версии безопасный режим активен по умолчанию всегда (пока пользователь сам его не выключил),
+        // чтобы сторонние автозапускаемые эквалайзеры/DSP на ГУ не роняли плеер при запуске трека!
+        val safeActive = safePref && (BuildConfig.IS_CAR_EDITION || detected != null || userExplicitSafe)
 
-        if (safeActive) {
+        if (safeActive || !_uiState.value.isEqEnabled) {
             // Полностью освобождаем аппаратные AudioEffect и Session 0 — оставляем чистый программный DSP,
-            // чтобы не конфликтовать с Poweramp Equalizer / Wavelet / JamesDSP в AudioFlinger на Android 9 ГУ
+            // чтобы не конфликтовать с Poweramp Equalizer / Wavelet / JamesDSP / DSP ГУ в AudioFlinger
             try {
                 equalizerManager?.release()
             } catch (_: Throwable) {}
             equalizerManager = null
             unbindAudioSession()
-            GlobalEqualizerService.stop(app)
+            if (safeActive) {
+                GlobalEqualizerService.stop(app)
+            }
         } else if (equalizerManager == null) {
             try {
                 equalizerManager = EqualizerManager(exoPlayer.audioSessionId, manageGlobalSessionZero = false)
@@ -516,17 +521,21 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val app = getApplication<Application>()
         GlobalEqualizerService.setExternalEqSafeModePrefEnabled(app, enabled)
         refreshExternalEqualizerDetection(applyNow = true)
-        val eqName = _uiState.value.detectedExternalEqName ?: "сторонний эквалайзер"
+        val eqName = _uiState.value.detectedExternalEqName
         _uiState.update { st ->
             st.copy(
                 statusToastMessage = if (enabled && st.isExternalEqSafeModeActive) {
-                    "🛡️ Безопасный режим с $eqName включён (чистый программный DSP без конфликта звука)"
+                    if (eqName != null) {
+                        "🛡️ Безопасный режим с $eqName включён (чистый программный DSP без конфликта звука)"
+                    } else {
+                        "🛡️ Безопасный режим обхода сторонних эквалайзеров включён (чистый программный DSP)"
+                    }
                 } else {
-                    "⚠️ Безопасный режим отключён — аппаратные эффекты AudioEffect снова активны"
+                    "⚠️ Безопасный режим отключён — системные эффекты AudioEffect снова активны"
                 }
             )
         }
-        if (!enabled && exoPlayer.audioSessionId > 0) {
+        if (!enabled && _uiState.value.isEqEnabled && exoPlayer.audioSessionId > 0) {
             lastBoundSessionId = 0
             bindAudioSession(exoPlayer.audioSessionId)
         }
@@ -1027,11 +1036,16 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     private fun bindAudioSession(sessionId: Int) {
         if (sessionId <= 0) return
-        if (_uiState.value.isExternalEqSafeModeActive) {
-            // В безопасном режиме (когда на ГУ установлен Poweramp Equalizer и др.):
+        val st = _uiState.value
+        if (st.isExternalEqSafeModeActive || !st.isEqEnabled) {
+            // В безопасном режиме (или когда встроенный EQ выключен):
             // 1) Не вешаем системный AudioEffect на audioSessionId плеера
-            // 2) Не рассылаем ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION (иначе Poweramp перехватит и может заглушить поток через DVC)
+            // 2) Не рассылаем ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION (иначе Poweramp/сторонний EQ перехватит и может уронить/заглушить поток)
             // Встроенный программный 10-полосный DSP работает напрямую в PCM-потоке ExoPlayer без конфликтов!
+            try {
+                equalizerManager?.release()
+            } catch (_: Throwable) {}
+            equalizerManager = null
             applyCurrentEqStateToProcessors(persistAndSyncGlobal = false)
             return
         }
@@ -1715,8 +1729,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 bindAudioSession(sessionId)
             }
 
-            val newPlayCount = trackDatabase.incrementPlayCount(song)
-            val updatedSong = song.copy(playCount = newPlayCount, lastPlayedAt = System.currentTimeMillis())
+            val updatedSong = song.copy(playCount = song.playCount + 1, lastPlayedAt = System.currentTimeMillis())
 
             _uiState.update { state ->
                 val updatedSongs = state.songs.map { if (it.id == song.id) updatedSong else it }
@@ -1733,6 +1746,13 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 )
             }
 
+            // Обновляем счётчик прослушиваний в SQLite асинхронно на IO (не блокируем старт трека на Main Thread)
+            viewModelScope.launch(Dispatchers.IO) {
+                try {
+                    trackDatabase.incrementPlayCount(song)
+                } catch (_: Throwable) {}
+            }
+
             DynamicIslandOverlayService.updateIfShowing(
                 getApplication(),
                 updatedSong.title,
@@ -1742,11 +1762,17 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
             persistPlaybackSnapshotNow()
 
-            if (_uiState.value.isAutoEqEnabled) {
+            if (_uiState.value.isAutoEqEnabled && _uiState.value.isEqEnabled) {
                 autoApplyEqPresetForSong(updatedSong)
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             e.printStackTrace()
+            _uiState.update {
+                it.copy(
+                    isPlaying = false,
+                    statusToastMessage = "Не удалось запустить трек: ${e.message ?: "проверьте файл или сеть"}"
+                )
+            }
         }
     }
 
@@ -2120,6 +2146,16 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun toggleEqEnabled(enabled: Boolean) {
         _uiState.update { it.copy(isEqEnabled = enabled) }
+        if (!enabled) {
+            try {
+                equalizerManager?.release()
+            } catch (_: Throwable) {}
+            equalizerManager = null
+            unbindAudioSession()
+        } else if (!_uiState.value.isExternalEqSafeModeActive && exoPlayer.audioSessionId > 0) {
+            lastBoundSessionId = 0
+            bindAudioSession(exoPlayer.audioSessionId)
+        }
         applyCurrentEqStateToProcessors(persistAndSyncGlobal = true)
     }
 

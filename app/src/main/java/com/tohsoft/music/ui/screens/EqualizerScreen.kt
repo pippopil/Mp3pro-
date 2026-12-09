@@ -605,61 +605,60 @@ fun EqualizerScreen(
 
             Spacer(Modifier.height(6.dp))
 
-            if (detectedExternalEqName != null) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (isExternalEqSafeModeActive) Color(0x2210B981) else Color(0x24F59E0B),
-                    border = BorderStroke(
-                        1.dp,
-                        if (isExternalEqSafeModeActive) Color(0x8810B981) else Color(0x88F59E0B)
-                    ),
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = if (isExternalEqSafeModeActive) Color(0x2210B981) else Color(0x24F59E0B),
+                border = BorderStroke(
+                    1.dp,
+                    if (isExternalEqSafeModeActive) Color(0x8810B981) else Color(0x88F59E0B)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onToggleExternalEqSafeMode(!isExternalEqSafeModeActive) }
+            ) {
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onToggleExternalEqSafeMode(!isExternalEqSafeModeEnabled) }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (isExternalEqSafeModeActive) {
-                                    "🛡️ Защита от конфликта с $detectedExternalEqName: ВКЛ"
-                                } else {
-                                    "⚠️ Обнаружен $detectedExternalEqName — защита выключена"
-                                },
-                                color = if (isExternalEqSafeModeActive) Color(0xFF34D399) else Color(0xFFFBBF24),
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = if (isExternalEqSafeModeActive) {
-                                    "Работает наш программный DSP; системный AudioEffect и Session 0 отключены для стабильного звука"
-                                } else {
-                                    "Возможен конфликт звука в Android AudioFlinger — нажмите, чтобы включить защиту"
-                                },
-                                color = ColorTextMuted,
-                                fontSize = 10.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
+                    val eqLabel = detectedExternalEqName ?: "сторонних эквалайзеров / DSP ГУ"
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (isExternalEqSafeModeActive) "ОТКЛ" else "ВКЛЮЧИТЬ",
-                            color = if (isExternalEqSafeModeActive) Color(0xFFFCA5A5) else ColorNeonGreen,
+                            text = if (isExternalEqSafeModeActive) {
+                                "🛡️ Обход конфликта ($eqLabel): ВКЛ"
+                            } else {
+                                "⚠️ Обход конфликта ($eqLabel): ВЫКЛ"
+                            },
+                            color = if (isExternalEqSafeModeActive) Color(0xFF34D399) else Color(0xFFFBBF24),
                             fontWeight = FontWeight.Bold,
-                            fontSize = 10.sp
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (isExternalEqSafeModeActive) {
+                                "Работает наш программный DSP; системный AudioEffect и Session 0 отключены"
+                            } else {
+                                "Включите, если в авто стоит Poweramp Equalizer или плеер вылетает при старте трека"
+                            },
+                            color = ColorTextMuted,
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (isExternalEqSafeModeActive) "ОТКЛ" else "ВКЛЮЧИТЬ",
+                        color = if (isExternalEqSafeModeActive) Color(0xFFFCA5A5) else ColorNeonGreen,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp
+                    )
                 }
-                Spacer(Modifier.height(6.dp))
             }
+            Spacer(Modifier.height(6.dp))
 
             // Быстрый переключатель системного EQ для Я.Навигатора / Я.Музыки на ГУ
             Surface(

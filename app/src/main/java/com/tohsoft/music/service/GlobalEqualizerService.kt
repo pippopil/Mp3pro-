@@ -82,6 +82,7 @@ class GlobalEqualizerService : Service() {
         val statusFlow: StateFlow<GlobalEqStatus> = _statusFlow.asStateFlow()
 
         const val KEY_EXTERNAL_EQ_SAFE_MODE = "external_eq_safe_mode"
+        const val KEY_EXTERNAL_EQ_SAFE_MODE_USER_SET = "external_eq_safe_mode_user_set"
 
         fun isExternalEqSafeModePrefEnabled(context: Context): Boolean {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -92,18 +93,31 @@ class GlobalEqualizerService : Service() {
             context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putBoolean(KEY_EXTERNAL_EQ_SAFE_MODE, enabled)
+                .putBoolean(KEY_EXTERNAL_EQ_SAFE_MODE_USER_SET, true)
                 .apply()
         }
 
+        /**
+         * Безопасный режим обхода конфликта эквалайзеров (без системного AudioEffect,
+         * без ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION и без захвата Session 0):
+         * - В Car-версии (ГУ): активен всегда, пока включён переключатель (по умолчанию ВКЛ!),
+         *   так как на ГУ почти всегда работают штатный DSP или автозапускаемый Poweramp Equalizer.
+         * - В Standard-версии: активен, если обнаружен сторонний эквалайзер ИЛИ пользователь
+         *   явно включил переключатель безопасного режима.
+         */
         fun isExternalEqSafeModeActive(context: Context): Boolean {
-            if (!isExternalEqSafeModePrefEnabled(context)) return false
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val safePref = prefs.getBoolean(KEY_EXTERNAL_EQ_SAFE_MODE, true)
+            if (!safePref) return false
+            if (BuildConfig.IS_CAR_EDITION) return true
+            if (prefs.getBoolean(KEY_EXTERNAL_EQ_SAFE_MODE_USER_SET, false)) return true
             return com.tohsoft.music.audio.ExternalEqualizerDetector.detect(context) != null
         }
 
         fun isGlobalEqEnabledInPrefs(context: Context): Boolean {
             if (isExternalEqSafeModeActive(context)) return false
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            return prefs.getBoolean(KEY_GLOBAL_EQ_FOR_EXTERNAL, BuildConfig.IS_CAR_EDITION)
+            return prefs.getBoolean(KEY_GLOBAL_EQ_FOR_EXTERNAL, false)
         }
 
         fun setGlobalEqEnabledInPrefs(context: Context, enabled: Boolean) {

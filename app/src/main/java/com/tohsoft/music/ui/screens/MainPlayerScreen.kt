@@ -2359,67 +2359,70 @@ fun SettingsTabContent(
             }
         }
 
-        // AUTO-PROTECTION AGAINST EXTERNAL EQUALIZER CONFLICTS (POWERAMP EQUALIZER, WAVELET, ETC.)
-        if (uiState.detectedExternalEqName != null) {
-            Card(
+        // AUTO-PROTECTION AGAINST EXTERNAL EQUALIZER CONFLICTS (ALWAYS VISIBLE ON CAR & STANDARD)
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = if (uiState.isExternalEqSafeModeActive) Color(0xFF0E2920) else Color(0xFF2B200E)
+            ),
+            border = BorderStroke(
+                1.dp,
+                if (uiState.isExternalEqSafeModeActive) Color(0x8810B981) else Color(0x88F59E0B)
+            )
+        ) {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 4.dp),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = if (uiState.isExternalEqSafeModeActive) Color(0xFF0E2920) else Color(0xFF2B200E)
-                ),
-                border = BorderStroke(
-                    1.dp,
-                    if (uiState.isExternalEqSafeModeActive) Color(0x8810B981) else Color(0x88F59E0B)
-                )
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .size(40.dp)
+                        .background(
+                            if (uiState.isExternalEqSafeModeActive) Color(0x3310B981) else Color(0x33F59E0B),
+                            CircleShape
+                        ),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .background(
-                                if (uiState.isExternalEqSafeModeActive) Color(0x3310B981) else Color(0x33F59E0B),
-                                CircleShape
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(if (uiState.isExternalEqSafeModeActive) "🛡️" else "⚠️", fontSize = 19.sp)
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = "Защита от конфликта: ${uiState.detectedExternalEqName}",
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
-                        )
-                        Text(
-                            text = if (uiState.isExternalEqSafeModeActive) {
-                                "Включён программный DSP без системного AudioEffect и Session 0 — звук не пропадает"
-                            } else {
-                                "Защита отключена — возможен конфликт аудиосессий на Android 9 ГУ"
-                            },
-                            color = if (uiState.isExternalEqSafeModeActive) Color(0xFF34D399) else Color(0xFFFBBF24),
-                            fontSize = 11.sp
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Switch(
-                        checked = uiState.isExternalEqSafeModeEnabled,
-                        onCheckedChange = onToggleExternalEqSafeMode,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = Color(0xFF10B981),
-                            uncheckedTrackColor = Color(0x33FFFFFF)
-                        )
+                    Text(if (uiState.isExternalEqSafeModeActive) "🛡️" else "⚠️", fontSize = 19.sp)
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    val eqName = uiState.detectedExternalEqName
+                    Text(
+                        text = if (eqName != null) {
+                            "Обход конфликта: $eqName"
+                        } else {
+                            "Обход конфликта эквалайзеров (ГУ / Poweramp)"
+                        },
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
+                    Text(
+                        text = if (uiState.isExternalEqSafeModeActive) {
+                            "Активен чистый программный DSP без системного AudioEffect и Session 0 — звук не вылетает"
+                        } else {
+                            "Включите, если на ГУ установлен Poweramp Equalizer или плеер вылетает при старте трека"
+                        },
+                        color = if (uiState.isExternalEqSafeModeActive) Color(0xFF34D399) else Color(0xFFFBBF24),
+                        fontSize = 11.sp
                     )
                 }
+                Spacer(Modifier.width(8.dp))
+                Switch(
+                    checked = uiState.isExternalEqSafeModeActive,
+                    onCheckedChange = onToggleExternalEqSafeMode,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = Color(0xFF10B981),
+                        uncheckedTrackColor = Color(0x33FFFFFF)
+                    )
+                )
             }
         }
 
@@ -2628,7 +2631,7 @@ fun SettingsTabContent(
                 Spacer(Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     selectableCacheLimits.forEach { mb ->
                         val label = com.tohsoft.music.audio.StreamCacheManager.formatCacheSizeMb(mb)
@@ -2645,26 +2648,31 @@ fun SettingsTabContent(
                                 text = label,
                                 color = if (selected) Color(0xFF070B18) else Color.White,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp,
+                                fontSize = if (selectableCacheLimits.size > 3) 10.sp else 12.sp,
+                                maxLines = 1,
                                 textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(vertical = 8.dp)
+                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 2.dp)
                             )
                         }
                     }
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = Color(0x22EF4444),
-                        border = BorderStroke(1.dp, Color(0x55EF4444)),
-                        modifier = Modifier.clickable { onClearStreamCache() }
-                    ) {
-                        Text(
-                            text = "Очистить",
-                            color = Color(0xFFFCA5A5),
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
-                        )
-                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0x22EF4444),
+                    border = BorderStroke(1.dp, Color(0x55EF4444)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onClearStreamCache() }
+                ) {
+                    Text(
+                        text = "Очистить кэш",
+                        color = Color(0xFFFCA5A5),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                    )
                 }
             }
         }

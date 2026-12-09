@@ -10,9 +10,9 @@ on:
   workflow_dispatch:
     inputs:
       version_name:
-        description: 'Версия для двойного релиза (напр. 1.0.0)'
+        description: 'Версия для двойного релиза (напр. 1.1.2)'
         required: true
-        default: '1.0.0'
+        default: '1.1.2'
       is_prerelease:
         description: 'Пометить как предрелиз?'
         type: boolean
@@ -20,6 +20,10 @@ on:
 
 permissions:
   contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -57,7 +61,8 @@ jobs:
           elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF#refs/tags/v}"
           else
-            VER="1.1.1"
+            VER=$(grep -oE 'ciVersionName \?: "[^"]+"' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)"/\1/')
+            VER="${VER:-1.1.2}"
           fi
           VER="${VER%-car}"
           IS_PRE="false"
@@ -87,7 +92,7 @@ jobs:
           fi
 
       - name: 🧪 Run Unit Tests
-        run: ./gradlew testStandardDebugUnitTest --stacktrace
+        run: ./gradlew testStandardDebugUnitTest testCarDebugUnitTest --stacktrace
 
       - name: 📱 Build Standard Edition (APK & AAB, targetSdk 34)
         env:
@@ -190,39 +195,40 @@ jobs:
           name: MP3PlayerPro-Car-v${{ env.VERSION_NAME }}
           path: release-car/*
 
-      - name: 📱 Publish Standard GitHub Release
+      - name: 📱🚗 Publish Combined Latest GitHub Release (Standard + Car HU)
         uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         with:
           tag_name: v${{ env.VERSION_NAME }}
-          name: MP3 Player Pro v${{ env.VERSION_NAME }}
+          target_commitish: ${{ github.sha }}
+          name: MP3 Player Pro v${{ env.VERSION_NAME }} (Standard + Car HU)
           draft: false
           prerelease: ${{ env.IS_PRERELEASE == 'true' }}
           make_latest: true
-          files: release-standard/*
-          generate_release_notes: true
+          files: |
+            release-standard/*
+            release-car/*
           body: |
-            ### 📱 MP3 Player Pro v${{ env.VERSION_NAME }} (Обычная версия)
+            ### 🎵 MP3 Player Pro v${{ env.VERSION_NAME }} — Обе версии (Смартфон + Автомобильное ГУ)
 
-            Версия для смартфонов и планшетов (**Android 9–15**, `targetSdk 34`), подписанная постоянным release-ключом.
+            Обе сборки собраны из одного релиза и подписаны постоянным release-ключом (v1+v2).
 
-            #### 📦 Файлы:
-            * **`MP3PlayerPro.apk`** — установка на смартфон / планшет (обновления ставятся поверх без удаления)
-            * **`MP3PlayerPro.aab`** — подписанный пакет для Google Play / RuStore
+            #### 📦 Какой файл скачивать:
+            * 🚗 **`MP3PlayerPro-Car.apk`** — **для автомобильного ГУ** (`Android 9+`, нативный `targetSdk 28`, кэш **32 / 64 / 128 МБ**, обход конфликта эквалайзеров включён по умолчанию)
+            * 📱 **`MP3PlayerPro.apk`** — **для смартфонов и планшетов** (`Android 9–15`, `targetSdk 34`, кэш **64 МБ – 2 ГБ**)
+            * 📦 **`MP3PlayerPro.aab`** — подписанный пакет для Google Play / RuStore
 
-            #### ✨ Новое в релизе:
-            * **Постоянный release-ключ подписи** — обновления устанавливаются поверх без переустановки.
-            * **In-App Update** — проверка и установка свежих релизов GitHub в один тап из Настроек.
-            * **Умный дисковый кэш стриминга (1–2 ГБ)** — предбуферизация следующего трека и офлайн-кэш на трассе.
-            * **Audio Focus для навигатора** — выбор поведения при голосовых подсказках (приглушать / пауза).
-            * **Мультиаккаунты** — переключение аккаунтов с очисткой списка треков перед загрузкой нового аккаунта и исправлением входа Яндекс ID.
+            #### ✨ Новое в релизе v${{ env.VERSION_NAME }}:
+            * **Обход конфликта эквалайзеров** — защита от вылетов со сторонними автозапускающимися эквалайзерами (Poweramp Equalizer, Viper4Android, Wavelet, штатный DSP) всегда доступна в Настройках и на экране Эквалайзера (в версии для ГУ включена по умолчанию).
+            * **Выбор кэша в МБ** — **32 / 64 / 128 МБ** в версии для ГУ и **64 / 128 / 512 МБ / 1 ГБ / 2 ГБ** в стандартной версии.
+            * **Поэтапный запуск для ГУ** — отложенная инициализация тяжёлых сервисов до готовности MediaSession и PCM 16-бит вывод звука.
+            * **In-App Update** — проверка и установка свежих релизов GitHub прямо из Настроек.
+            * **Audio Focus для навигатора** — приглушение музыки или пауза при голосовых подсказках.
             * **Автосохранение краш-логов** в папку `Download/`.
 
-            > 🚗 Для автомобильного ГУ (Android 9) используйте отдельный релиз: **MP3 Player Pro Car v${{ env.VERSION_NAME }}** (`v${{ env.VERSION_NAME }}-car`).
-
-      - name: 🚗 Publish Car Head Unit GitHub Release
+      - name: 🚗 Publish Dedicated Car Head Unit GitHub Release
         uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         with:
           tag_name: v${{ env.VERSION_NAME }}-car
           target_commitish: ${{ github.sha }}
@@ -240,9 +246,9 @@ jobs:
             * **`MP3PlayerPro-Car.apk`**
 
             #### ✨ Особенности и новинки сборки для ГУ:
+            * **Обход конфликта эквалайзеров включён по умолчанию** — полностью предотвращает вылеты при запуске локальных и потоковых треков на ГУ со сторонним автозапускающимся эквалайзером (Poweramp Equalizer, штатный DSP и др.). Всегда доступен в Настройках и на экране Эквалайзера.
+            * **Поэтапный запуск для ГУ** — отложенная инициализация тяжёлых сервисов до готовности MediaSession, PCM 16-бит вывод и защита от нехватки места на Android 9.
+            * **Компактный дисковый кэш для ГУ (32 / 64 / 128 МБ)** — безопасная буферизация стриминга без переполнения памяти магнитолы.
             * **Постоянный release-ключ** (v1+v2 без v3/v4) — обновления ставятся поверх прямо из приложения без флешки.
-            * **Быстрое переключение нескольких аккаунтов** на главном экране с полной очисткой списка треков перед загрузкой нового аккаунта.
-            * **Исправлен вход Яндекс ID на ГУ** — принудительный выбор аккаунта, кнопка смены аккаунта (сброс cookies) и автоисправление токенов `y0__`.
             * **Audio Focus для навигатора** — приглушение музыки (ducking) или автопауза при подсказках.
-            * **Умный дисковый кэш (1–2 ГБ)** — буферизация стриминга заранее, чтобы музыка не обрывалась на трассе.
             * **Краш-логи в `Download/`** — автоматическая запись отчёта об ошибке без ADB.

@@ -32,8 +32,8 @@ object StreamCacheManager {
     private const val CAR_CRITICAL_STORAGE_GUARD_MB = 300L
     const val CAR_COVERS_CACHE_MAX_BYTES = 10L * 1024L * 1024L // 10 МБ на обложки в Car-версии
 
-    // Пределы для смартфонов и планшетов (Standard)
-    const val STANDARD_MIN_LIMIT_MB = 512
+    // Пределы для смартфонов и планшетов (Standard) — включая компактные лимиты в МБ
+    const val STANDARD_MIN_LIMIT_MB = 64
     const val STANDARD_DEFAULT_LIMIT_MB = 1536
     const val STANDARD_MAX_LIMIT_MB = 2048
     const val STANDARD_COVERS_CACHE_MAX_BYTES = 60L * 1024L * 1024L
@@ -48,7 +48,7 @@ object StreamCacheManager {
         get() = if (BuildConfig.IS_CAR_EDITION) CAR_DEFAULT_LIMIT_MB else STANDARD_DEFAULT_LIMIT_MB
 
     val SELECTABLE_LIMITS_MB: List<Int>
-        get() = if (BuildConfig.IS_CAR_EDITION) listOf(32, 64, 128) else listOf(1024, 1536, 2048)
+        get() = if (BuildConfig.IS_CAR_EDITION) listOf(32, 64, 128) else listOf(64, 128, 512, 1024, 2048)
 
     private val PREFETCH_MAX_BYTES: Long
         get() = if (BuildConfig.IS_CAR_EDITION) 6L * 1024L * 1024L else 14L * 1024L * 1024L

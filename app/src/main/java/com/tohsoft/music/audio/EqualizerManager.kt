@@ -194,19 +194,6 @@ class EqualizerManager(
         audioSessionId = newSessionId
         attachAudioSession(newSessionId)
 
-        if (registeredContext != null && newSessionId > 0) {
-            try {
-                val openIntent = Intent(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION).apply {
-                    putExtra(AudioEffect.EXTRA_AUDIO_SESSION, newSessionId)
-                    putExtra(AudioEffect.EXTRA_PACKAGE_NAME, registeredContext!!.packageName)
-                    putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
-                }
-                registeredContext!!.sendBroadcast(openIntent)
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
-        }
-
         if (manageGlobalSessionZero && audioSessionId != 0) {
             initSystemWideEffects()
         }
