@@ -409,6 +409,8 @@ fun EqualizerScreen(
     detectedExternalEqName: String? = null,
     isExternalEqSafeModeEnabled: Boolean = true,
     isExternalEqSafeModeActive: Boolean = false,
+    isCarAudioInterceptorSupported: Boolean = false,
+    isManifestAudioReceiverSuppressed: Boolean = false,
     onClose: () -> Unit,
     onGoHome: () -> Unit = {},
     onToggleEnabled: (Boolean) -> Unit,
@@ -623,13 +625,25 @@ fun EqualizerScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    val eqLabel = detectedExternalEqName ?: "сторонних эквалайзеров / DSP ГУ"
+                    val eqLabel = detectedExternalEqName ?: if (isCarAudioInterceptorSupported) {
+                        "Android 5.1–9.0 ГУ"
+                    } else {
+                        "сторонних эквалайзеров / DSP"
+                    }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = if (isExternalEqSafeModeActive) {
-                                "🛡️ Обход конфликта ($eqLabel): ВКЛ"
+                                if (isCarAudioInterceptorSupported) {
+                                    "🛡️ Car Audio Bypass ($eqLabel): ВКЛ"
+                                } else {
+                                    "🛡️ Обход конфликта ($eqLabel): ВКЛ"
+                                }
                             } else {
-                                "⚠️ Обход конфликта ($eqLabel): ВЫКЛ"
+                                if (isCarAudioInterceptorSupported) {
+                                    "⚠️ Car Audio Bypass ($eqLabel): ВЫКЛ"
+                                } else {
+                                    "⚠️ Обход конфликта ($eqLabel): ВЫКЛ"
+                                }
                             },
                             color = if (isExternalEqSafeModeActive) Color(0xFF34D399) else Color(0xFFFBBF24),
                             fontWeight = FontWeight.Bold,
@@ -639,9 +653,13 @@ fun EqualizerScreen(
                         )
                         Text(
                             text = if (isExternalEqSafeModeActive) {
-                                "Работает наш программный DSP; системный AudioEffect и Session 0 отключены"
+                                if (isCarAudioInterceptorSupported && isManifestAudioReceiverSuppressed) {
+                                    "Перехват аудиосессий активен: AudioEffect, Session 0 и приёмник изолированы (чистый DSP)"
+                                } else {
+                                    "Работает наш программный DSP; системный AudioEffect и Session 0 отключены"
+                                }
                             } else {
-                                "Включите, если в авто стоит Poweramp Equalizer или плеер вылетает при старте трека"
+                                "Включите, чтобы изолировать сторонний эквалайзер (Poweramp / DSP ГУ) при старте трека"
                             },
                             color = ColorTextMuted,
                             fontSize = 10.sp,

@@ -137,8 +137,13 @@ data class PlayerUiState(
     val globalEqServiceRunning: Boolean = false,
     val globalEqStatusText: String = "Глобальный микс (Session 0)",
     val detectedExternalEqName: String? = null,
-    val isExternalEqSafeModeEnabled: Boolean = true,
-    val isExternalEqSafeModeActive: Boolean = BuildConfig.IS_CAR_EDITION,
+    val isExternalEqSafeModeEnabled: Boolean = BuildConfig.CAR_AUDIO_BYPASS_DEFAULT || true,
+    val isExternalEqSafeModeActive: Boolean = BuildConfig.CAR_AUDIO_BYPASS_DEFAULT,
+    val isCarAudioInterceptorSupported: Boolean = BuildConfig.ENABLE_CAR_AUDIO_INTERCEPTOR,
+    val isLegacyAndroidHeadUnit: Boolean = com.tohsoft.music.audio.FlavorAudioSessionPolicy.isLegacyHeadUnitApi(),
+    val isManifestAudioReceiverSuppressed: Boolean = BuildConfig.CAR_AUDIO_BYPASS_DEFAULT && com.tohsoft.music.audio.FlavorAudioSessionPolicy.shouldSuppressManifestReceiverWhenBypassed(),
+    val carAudioInterceptedCount: Int = 0,
+    val carAudioLastInterceptedPackage: String? = null,
     // Visual Cover Art & Online Integration State
     val coverStyle: CoverStyle = CoverStyle.VINYL_RECORD,
     val isYandexModalOpen: Boolean = false,
@@ -419,9 +424,29 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         setupPlayerListener()
         MediaNotificationService.attachPlayer(exoPlayer)
         observeGlobalEqualizerStatus()
+        observeCarAudioSessionInterceptor()
         // Все ресурсоёмкие задачи (KeyStore, SimpleCache, MediaStore/SQLite, PackageManager, кэш, GlobalEQ)
         // в flavor 'car' откладываются до полного установления MediaSession
         runDeferredStartupInitialization()
+    }
+
+    private fun observeCarAudioSessionInterceptor() {
+        viewModelScope.launch {
+            com.tohsoft.music.audio.GlobalAudioSessionInterceptor.state.collect { st ->
+                _uiState.update { cur ->
+                    cur.copy(
+                        isExternalEqSafeModeEnabled = st.isBypassSwitchEnabled,
+                        isExternalEqSafeModeActive = st.isBypassActive,
+                        isCarAudioInterceptorSupported = st.isCarFlavor,
+                        isLegacyAndroidHeadUnit = st.isLegacyHeadUnitApi,
+                        isManifestAudioReceiverSuppressed = st.isManifestReceiverSuppressed,
+                        carAudioInterceptedCount = st.interceptedEventCount,
+                        carAudioLastInterceptedPackage = st.lastInterceptedPackage,
+                        detectedExternalEqName = st.detectedExternalEqName ?: cur.detectedExternalEqName
+                    )
+                }
+            }
+        }
     }
 
     private fun runDeferredStartupInitialization() {
@@ -483,11 +508,10 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         applyNow: Boolean
     ) {
         val app = getApplication<Application>()
-        val safePref = GlobalEqualizerService.isExternalEqSafeModePrefEnabled(app)
-        val userExplicitSafe = prefs.getBoolean(GlobalEqualizerService.KEY_EXTERNAL_EQ_SAFE_MODE_USER_SET, false)
-        // В Car-версии безопасный режим активен по умолчанию всегда (пока пользователь сам его не выключил),
-        // чтобы сторонние автозапускаемые эквалайзеры/DSP на ГУ не роняли плеер при запуске трека!
-        val safeActive = safePref && (BuildConfig.IS_CAR_EDITION || detected != null || userExplicitSafe)
+        com.tohsoft.music.audio.GlobalAudioSessionInterceptor.updateDetectedExternalEq(app, detected)
+        val interceptorState = com.tohsoft.music.audio.GlobalAudioSessionInterceptor.state.value
+        val safePref = interceptorState.isBypassSwitchEnabled
+        val safeActive = interceptorState.isBypassActive
 
         if (safeActive || !_uiState.value.isEqEnabled) {
             // Полностью освобождаем аппаратные AudioEffect и Session 0 — оставляем чистый программный DSP,
@@ -511,10 +535,15 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val effectiveGlobalEq = if (safeActive) false else GlobalEqualizerService.isGlobalEqEnabledInPrefs(app)
         _uiState.update { st ->
             st.copy(
-                detectedExternalEqName = detected?.displayName,
+                detectedExternalEqName = detected?.displayName ?: interceptorState.detectedExternalEqName,
                 isExternalEqSafeModeEnabled = safePref,
                 isExternalEqSafeModeActive = safeActive,
-                isGlobalEqForExternalEnabled = effectiveGlobalEq
+                isGlobalEqForExternalEnabled = effectiveGlobalEq,
+                isCarAudioInterceptorSupported = interceptorState.isCarFlavor,
+                isLegacyAndroidHeadUnit = interceptorState.isLegacyHeadUnitApi,
+                isManifestAudioReceiverSuppressed = interceptorState.isManifestReceiverSuppressed,
+                carAudioInterceptedCount = interceptorState.interceptedEventCount,
+                carAudioLastInterceptedPackage = interceptorState.lastInterceptedPackage
             )
         }
 
@@ -525,19 +554,21 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun toggleExternalEqSafeMode(enabled: Boolean) {
         val app = getApplication<Application>()
-        GlobalEqualizerService.setExternalEqSafeModePrefEnabled(app, enabled)
+        com.tohsoft.music.audio.GlobalAudioSessionInterceptor.setBypassEnabled(app, enabled)
         refreshExternalEqualizerDetection(applyNow = true)
         val eqName = _uiState.value.detectedExternalEqName
         _uiState.update { st ->
             st.copy(
                 statusToastMessage = if (enabled && st.isExternalEqSafeModeActive) {
-                    if (eqName != null) {
+                    if (st.isCarAudioInterceptorSupported) {
+                        "🛡️ Car Audio Bypass включён — сторонние эквалайзеры изолированы (чистый программный DSP)"
+                    } else if (eqName != null) {
                         "🛡️ Безопасный режим с $eqName включён (чистый программный DSP без конфликта звука)"
                     } else {
                         "🛡️ Безопасный режим обхода сторонних эквалайзеров включён (чистый программный DSP)"
                     }
                 } else {
-                    "⚠️ Безопасный режим отключён — системные эффекты AudioEffect снова активны"
+                    "⚠️ Обход конфликта эквалайзеров отключён — системные эффекты AudioEffect снова активны"
                 }
             )
         }
@@ -1042,9 +1073,12 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     private fun bindAudioSession(sessionId: Int) {
         if (sessionId <= 0) return
+        val app = getApplication<Application>()
         val st = _uiState.value
-        if (st.isExternalEqSafeModeActive || !st.isEqEnabled) {
-            // В безопасном режиме (или когда встроенный EQ выключен):
+        val allowHardware = com.tohsoft.music.audio.GlobalAudioSessionInterceptor.shouldAllowHardwareAudioEffect(app)
+        val allowBroadcast = com.tohsoft.music.audio.GlobalAudioSessionInterceptor.shouldBroadcastInternalSession(app)
+        if (!allowHardware || st.isExternalEqSafeModeActive || !st.isEqEnabled) {
+            // В режиме перехвата/обхода Car-версии (или когда встроенный EQ выключен):
             // 1) Не вешаем системный AudioEffect на audioSessionId плеера
             // 2) Не рассылаем ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION (иначе Poweramp/сторонний EQ перехватит и может уронить/заглушить поток)
             // Встроенный программный 10-полосный DSP работает напрямую в PCM-потоке ExoPlayer без конфликтов!
@@ -1052,45 +1086,52 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 equalizerManager?.release()
             } catch (_: Throwable) {}
             equalizerManager = null
+            com.tohsoft.music.audio.GlobalAudioSessionInterceptor.closeDanglingInternalSessionIfNeeded(app)
             applyCurrentEqStateToProcessors(persistAndSyncGlobal = false)
             return
         }
         if (sessionId != lastBoundSessionId) {
             lastBoundSessionId = sessionId
-            val context = getApplication<Application>()
             if (equalizerManager == null) {
                 try {
                     equalizerManager = EqualizerManager(sessionId, manageGlobalSessionZero = false)
                 } catch (_: Throwable) {}
             }
-            equalizerManager?.registerAudioSessionId(sessionId, context)
+            equalizerManager?.registerAudioSessionId(sessionId, app)
             applyCurrentEqStateToProcessors(persistAndSyncGlobal = false)
 
-            try {
-                val intent = Intent(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION).apply {
-                    putExtra(AudioEffect.EXTRA_AUDIO_SESSION, sessionId)
-                    putExtra(AudioEffect.EXTRA_PACKAGE_NAME, getApplication<Application>().packageName)
-                    putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
+            if (allowBroadcast) {
+                try {
+                    val intent = Intent(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION).apply {
+                        putExtra(AudioEffect.EXTRA_AUDIO_SESSION, sessionId)
+                        putExtra(AudioEffect.EXTRA_PACKAGE_NAME, app.packageName)
+                        putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
+                    }
+                    app.sendBroadcast(intent)
+                    com.tohsoft.music.audio.GlobalAudioSessionInterceptor.recordInternalSessionBroadcasted(sessionId)
+                } catch (e: Exception) {
+                    e.printStackTrace()
                 }
-                getApplication<Application>().sendBroadcast(intent)
-            } catch (e: Exception) {
-                e.printStackTrace()
             }
         }
     }
 
     private fun unbindAudioSession() {
+        val app = getApplication<Application>()
         if (lastBoundSessionId > 0) {
             try {
                 val intent = Intent(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION).apply {
                     putExtra(AudioEffect.EXTRA_AUDIO_SESSION, lastBoundSessionId)
-                    putExtra(AudioEffect.EXTRA_PACKAGE_NAME, getApplication<Application>().packageName)
+                    putExtra(AudioEffect.EXTRA_PACKAGE_NAME, app.packageName)
                 }
-                getApplication<Application>().sendBroadcast(intent)
+                app.sendBroadcast(intent)
             } catch (e: Exception) {
                 e.printStackTrace()
             }
             lastBoundSessionId = 0
+            com.tohsoft.music.audio.GlobalAudioSessionInterceptor.clearTrackedInternalSession()
+        } else {
+            com.tohsoft.music.audio.GlobalAudioSessionInterceptor.closeDanglingInternalSessionIfNeeded(app)
         }
     }
 

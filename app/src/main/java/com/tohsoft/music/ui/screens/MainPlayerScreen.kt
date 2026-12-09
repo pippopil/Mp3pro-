@@ -395,6 +395,8 @@ fun MainPlayerScreen(
                 detectedExternalEqName = uiState.detectedExternalEqName,
                 isExternalEqSafeModeEnabled = uiState.isExternalEqSafeModeEnabled,
                 isExternalEqSafeModeActive = uiState.isExternalEqSafeModeActive,
+                isCarAudioInterceptorSupported = uiState.isCarAudioInterceptorSupported,
+                isManifestAudioReceiverSuppressed = uiState.isManifestAudioReceiverSuppressed,
                 onClose = onCloseEqualizer,
                 onGoHome = onNavigateHome,
                 onToggleEnabled = onToggleEq,
@@ -2394,20 +2396,32 @@ fun SettingsTabContent(
                 Column(Modifier.weight(1f)) {
                     val eqName = uiState.detectedExternalEqName
                     Text(
-                        text = if (eqName != null) {
-                            "Обход конфликта: $eqName"
-                        } else {
-                            "Обход конфликта эквалайзеров (ГУ / Poweramp)"
+                        text = when {
+                            uiState.isCarAudioInterceptorSupported && eqName != null ->
+                                "Car Audio Bypass: $eqName"
+                            uiState.isCarAudioInterceptorSupported ->
+                                "Car Audio Bypass (Android 5.1–9.0 ГУ)"
+                            eqName != null ->
+                                "Обход конфликта: $eqName"
+                            else ->
+                                "Обход конфликта эквалайзеров (Poweramp / DSP)"
                         },
                         color = Color.White,
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp
                     )
                     Text(
-                        text = if (uiState.isExternalEqSafeModeActive) {
-                            "Активен чистый программный DSP без системного AudioEffect и Session 0 — звук не вылетает"
-                        } else {
-                            "Включите, если на ГУ установлен Poweramp Equalizer или плеер вылетает при старте трека"
+                        text = when {
+                            uiState.isExternalEqSafeModeActive && uiState.isCarAudioInterceptorSupported ->
+                                if (uiState.isManifestAudioReceiverSuppressed) {
+                                    "Перехват аудиосессий активен: системный AudioEffect, Session 0 и приёмник сессий изолированы (чистый программный DSP)"
+                                } else {
+                                    "Перехват аудиосессий активен: чистый программный DSP без системного AudioEffect и Session 0"
+                                }
+                            uiState.isExternalEqSafeModeActive ->
+                                "Активен чистый программный DSP без системного AudioEffect и Session 0 — звук не вылетает"
+                            else ->
+                                "Включите, чтобы изолировать сторонние эквалайзеры (Poweramp Equalizer, DSP ГУ) на Android 5.1–9.0"
                         },
                         color = if (uiState.isExternalEqSafeModeActive) Color(0xFF34D399) else Color(0xFFFBBF24),
                         fontSize = 11.sp

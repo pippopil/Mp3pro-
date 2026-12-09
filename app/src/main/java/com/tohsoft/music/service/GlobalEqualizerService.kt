@@ -85,33 +85,18 @@ class GlobalEqualizerService : Service() {
         const val KEY_EXTERNAL_EQ_SAFE_MODE_USER_SET = "external_eq_safe_mode_user_set"
 
         fun isExternalEqSafeModePrefEnabled(context: Context): Boolean {
-            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            return prefs.getBoolean(KEY_EXTERNAL_EQ_SAFE_MODE, true)
+            return com.tohsoft.music.audio.GlobalAudioSessionInterceptor.isBypassSwitchPrefEnabled(context)
         }
 
         fun setExternalEqSafeModePrefEnabled(context: Context, enabled: Boolean) {
-            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putBoolean(KEY_EXTERNAL_EQ_SAFE_MODE, enabled)
-                .putBoolean(KEY_EXTERNAL_EQ_SAFE_MODE_USER_SET, true)
-                .apply()
+            com.tohsoft.music.audio.GlobalAudioSessionInterceptor.setBypassEnabled(context, enabled)
         }
 
         /**
-         * Безопасный режим обхода конфликта эквалайзеров (без системного AudioEffect,
-         * без ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION и без захвата Session 0):
-         * - В Car-версии (ГУ): активен всегда, пока включён переключатель (по умолчанию ВКЛ!),
-         *   так как на ГУ почти всегда работают штатный DSP или автозапускаемый Poweramp Equalizer.
-         * - В Standard-версии: активен, если обнаружен сторонний эквалайзер ИЛИ пользователь
-         *   явно включил переключатель безопасного режима.
+         * Безопасный режим обхода конфликта эквалайзеров (делегирует в GlobalAudioSessionInterceptor).
          */
         fun isExternalEqSafeModeActive(context: Context): Boolean {
-            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val safePref = prefs.getBoolean(KEY_EXTERNAL_EQ_SAFE_MODE, true)
-            if (!safePref) return false
-            if (BuildConfig.IS_CAR_EDITION) return true
-            if (prefs.getBoolean(KEY_EXTERNAL_EQ_SAFE_MODE_USER_SET, false)) return true
-            return com.tohsoft.music.audio.ExternalEqualizerDetector.detect(context) != null
+            return com.tohsoft.music.audio.GlobalAudioSessionInterceptor.isBypassActive(context)
         }
 
         fun isGlobalEqEnabledInPrefs(context: Context): Boolean {
@@ -231,6 +216,15 @@ class GlobalEqualizerService : Service() {
             val pkg = intent.getStringExtra(AudioEffect.EXTRA_PACKAGE_NAME) ?: return
             if (pkg == packageName) return
             val sid = intent.getIntExtra(AudioEffect.EXTRA_AUDIO_SESSION, 0)
+            if (com.tohsoft.music.audio.GlobalAudioSessionInterceptor.shouldBlockIncomingBroadcast(
+                    context = context ?: this@GlobalEqualizerService,
+                    action = act,
+                    audioSessionId = sid,
+                    callerPackage = pkg
+                )
+            ) {
+                return
+            }
             when (act) {
                 AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION -> {
                     if (sid > 0) {
@@ -277,6 +271,21 @@ class GlobalEqualizerService : Service() {
         val action = intent?.action ?: ACTION_START_GLOBAL
         val sessionId = intent?.getIntExtra(EXTRA_AUDIO_SESSION_ID, 0) ?: 0
         val pkg = intent?.getStringExtra(EXTRA_PACKAGE_NAME)
+
+        // Если активен Car Audio Session Interceptor / режим обхода, немедленно освобождаем ресурсы и выходим
+        if (action != ACTION_STOP_GLOBAL && com.tohsoft.music.audio.GlobalAudioSessionInterceptor.isBypassActive(this)) {
+            releaseAllManagers()
+            isServiceRunning = false
+            publishStatus()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } else {
+                @Suppress("DEPRECATION")
+                stopForeground(true)
+            }
+            stopSelf()
+            return START_NOT_STICKY
+        }
 
         when (action) {
             ACTION_STOP_GLOBAL -> {

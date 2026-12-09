@@ -33,12 +33,16 @@ android {
             dimension = "edition"
             targetSdk = 34
             buildConfigField("boolean", "IS_CAR_EDITION", "false")
+            buildConfigField("boolean", "ENABLE_CAR_AUDIO_INTERCEPTOR", "false")
+            buildConfigField("boolean", "CAR_AUDIO_BYPASS_DEFAULT", "false")
             buildConfigField("String", "EDITION_NAME", "\"Standard\"")
         }
         create("car") {
             dimension = "edition"
             targetSdk = 28
             buildConfigField("boolean", "IS_CAR_EDITION", "true")
+            buildConfigField("boolean", "ENABLE_CAR_AUDIO_INTERCEPTOR", "true")
+            buildConfigField("boolean", "CAR_AUDIO_BYPASS_DEFAULT", "true")
             buildConfigField("String", "EDITION_NAME", "\"Car\"")
         }
     }

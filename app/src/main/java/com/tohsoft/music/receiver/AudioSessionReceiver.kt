@@ -21,6 +21,18 @@ class AudioSessionReceiver : BroadcastReceiver() {
         // Игнорируем собственные широковещательные события
         if (packageName == context.packageName) return
 
+        // Глобальный перехватчик Car-версии (Android 5.1–9.0): при активном обходе перехватываем
+        // и блокируем входящие сессии сторонних эквалайзеров/плееров до запуска GlobalEqualizerService
+        if (com.tohsoft.music.audio.GlobalAudioSessionInterceptor.shouldBlockIncomingBroadcast(
+                context = context,
+                action = action,
+                audioSessionId = audioSessionId,
+                callerPackage = packageName
+            )
+        ) {
+            return
+        }
+
         // Если глобальный EQ отключён пользователем — не поднимаем службу
         if (!GlobalEqualizerService.isGlobalEqEnabledInPrefs(context)) return
 

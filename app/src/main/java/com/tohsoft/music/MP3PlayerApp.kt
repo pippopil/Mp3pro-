@@ -24,6 +24,7 @@ class MP3PlayerApp : Application(), ImageLoaderFactory {
         super.onCreate()
         CrashLogger.install(this)
         runStartupCrashLoopGuard()
+        com.tohsoft.music.audio.GlobalAudioSessionInterceptor.initialize(this)
         createNotificationChannel()
         // Автоматическая защита памяти ГУ — ждём полного установления MediaSession перед обходом диска/кэша
         thread(start = true, isDaemon = true, name = "CarStorageGuard") {
