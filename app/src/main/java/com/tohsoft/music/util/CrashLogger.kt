@@ -74,7 +74,7 @@ object CrashLogger {
                 .putString(KEY_LAST_CRASH_FILE, savedLocation)
                 .putString(KEY_LAST_CRASH_TIME, SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()).format(Date()))
                 .putString(KEY_LAST_CRASH_ERROR, "${throwable.javaClass.simpleName}: ${throwable.message ?: ""}".take(120))
-                .apply()
+                .commit()
         } catch (_: Throwable) {
         }
     }

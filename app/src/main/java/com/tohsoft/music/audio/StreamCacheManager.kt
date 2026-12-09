@@ -264,17 +264,98 @@ object StreamCacheManager {
     }
 
     /**
-     * В Car-версии возвращает ленивую фабрику DataSource.Factory, чтобы SimpleCache (SQLite + диск)
-     * НЕ открывался синхронно на Main Thread при создании ViewModel/ExoPlayer до установления MediaSession.
+     * Безопасный маршрутизирующий DataSource:
+     * - Локальные файлы (file://, content://, asset://, android.resource://) идут НАПРЯМУЮ
+     *   через DefaultDataSource в обход SimpleCache/SQLite (исключает вылеты и блокировки eMMC на ГУ).
+     * - Сетевые потоки (http://, https://) используют SimpleCache с автоматическим откатом
+     *   на прямой DefaultHttpDataSource при любой ошибке кэша.
+     */
+    private class SafeRoutingDataSource(
+        private val appCtx: Context
+    ) : DataSource {
+        private var activeSource: DataSource? = null
+        private val transferListeners = mutableListOf<androidx.media3.datasource.TransferListener>()
+
+        private fun createDirectUpstream(): DataSource {
+            val httpFactory = DefaultHttpDataSource.Factory()
+                .setUserAgent("MP3PlayerPro-Android/${BuildConfig.VERSION_NAME}")
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(15_000)
+                .setReadTimeoutMs(25_000)
+            return DefaultDataSource.Factory(appCtx, httpFactory).createDataSource()
+        }
+
+        private fun attachListeners(ds: DataSource) {
+            for (l in transferListeners) {
+                try {
+                    ds.addTransferListener(l)
+                } catch (_: Throwable) {}
+            }
+        }
+
+        override fun addTransferListener(transferListener: androidx.media3.datasource.TransferListener) {
+            transferListeners.add(transferListener)
+            activeSource?.addTransferListener(transferListener)
+        }
+
+        override fun open(dataSpec: DataSpec): Long {
+            val scheme = dataSpec.uri.scheme?.lowercase()
+            val isRemoteHttp = scheme == "http" || scheme == "https"
+            val chosen: DataSource = if (!isRemoteHttp) {
+                createDirectUpstream()
+            } else {
+                try {
+                    buildResolvedCacheDataSourceFactory(appCtx).createDataSource()
+                } catch (_: Throwable) {
+                    createDirectUpstream()
+                }
+            }
+            attachListeners(chosen)
+            activeSource = chosen
+            return try {
+                chosen.open(dataSpec)
+            } catch (firstErr: Throwable) {
+                if (isRemoteHttp && chosen is CacheDataSource) {
+                    try { chosen.close() } catch (_: Throwable) {}
+                    val fallback = createDirectUpstream()
+                    attachListeners(fallback)
+                    activeSource = fallback
+                    fallback.open(dataSpec)
+                } else {
+                    throw firstErr
+                }
+            }
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            return activeSource?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+        }
+
+        override fun getUri(): android.net.Uri? = activeSource?.uri
+
+        override fun getResponseHeaders(): Map<String, List<String>> {
+            return activeSource?.responseHeaders ?: emptyMap()
+        }
+
+        override fun close() {
+            try {
+                activeSource?.close()
+            } finally {
+                activeSource = null
+            }
+        }
+    }
+
+    /**
+     * Возвращает безопасную фабрику DataSource.Factory:
+     * локальные файлы не трогают SimpleCache/SQLite, а потоковый кэш открывается лениво
+     * с защитой от ошибок повреждённого кэша или нехватки памяти на Android 9 ГУ.
      */
     fun buildCacheDataSourceFactory(context: Context): DataSource.Factory {
         val appCtx = context.applicationContext
-        if (BuildConfig.IS_CAR_EDITION) {
-            return DataSource.Factory {
-                buildResolvedCacheDataSourceFactory(appCtx).createDataSource()
-            }
+        return DataSource.Factory {
+            SafeRoutingDataSource(appCtx)
         }
-        return buildResolvedCacheDataSourceFactory(appCtx)
     }
 
     /**
@@ -388,7 +469,7 @@ object StreamCacheManager {
         if (BuildConfig.IS_CAR_EDITION) return
         if (isTrackFullyCached(context, cacheKey)) return
         try {
-            val factory = buildCacheDataSourceFactory(context) as? CacheDataSource.Factory ?: return
+            val factory = buildResolvedCacheDataSourceFactory(context.applicationContext) as? CacheDataSource.Factory ?: return
             val dataSource = factory.createDataSourceForDownloading()
             val dataSpec = DataSpec.Builder()
                 .setUri(directUrl)

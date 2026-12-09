@@ -323,8 +323,11 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         isDuckedByNavigator = false
     }
 
+    private val isLegacyCarAudioHal: Boolean =
+        BuildConfig.IS_CAR_EDITION || android.os.Build.VERSION.SDK_INT <= android.os.Build.VERSION_CODES.P
+
     private val useFloatAudioOutput: Boolean =
-        !BuildConfig.IS_CAR_EDITION && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q
+        !isLegacyCarAudioHal && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q
 
     private val renderersFactory: DefaultRenderersFactory = object : DefaultRenderersFactory(application) {
         override fun buildAudioSink(
@@ -332,16 +335,19 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             enableFloatOutput: Boolean,
             enableAudioTrackPlaybackParams: Boolean
         ): AudioSink {
-            // На Android 9 и автомобильных ГУ (Car Edition) используем PCM 16-bit:
-            // многие автомобильные Audio HAL открывают PCM_FLOAT без звука или вешают AudioTrack
+            // На Android 9 и автомобильных ГУ (Car Edition) используем PCM 16-bit и отключаем
+            // AudioTrack PlaybackParams: многие автомобильные Audio HAL открывают PCM_FLOAT без звука
+            // или падают на setPlaybackParams() при старте трека
             return DefaultAudioSink.Builder(context)
                 .setEnableFloatOutput(useFloatAudioOutput)
-                .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                .setEnableAudioTrackPlaybackParams(if (isLegacyCarAudioHal) false else enableAudioTrackPlaybackParams)
                 .setAudioProcessors(arrayOf(audiophileDspProcessor))
                 .build()
         }
     }.apply {
         setEnableAudioFloatOutput(useFloatAudioOutput)
+        // Автоматический откат с проблемного аппаратного OMX-декодера ГУ (Allwinner/Rockchip/MTK) на программный
+        setEnableDecoderFallback(true)
     }
 
     private val streamLoadControl: DefaultLoadControl = DefaultLoadControl.Builder()

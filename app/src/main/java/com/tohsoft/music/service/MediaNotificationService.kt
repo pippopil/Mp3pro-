@@ -289,7 +289,26 @@ class MediaNotificationService : MediaLibraryService() {
         // Немедленный синхронный перевод службы в Foreground на Android 8–15,
         // чтобы исключить ForegroundServiceDidNotStartInTimeException через ~10-30 секунд после startForegroundService()
         promoteToForegroundImmediately()
-        return super.onStartCommand(intent, flags, startId)
+        return try {
+            super.onStartCommand(intent, flags, startId)
+        } catch (_: Throwable) {
+            START_STICKY
+        }
+    }
+
+    override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
+        // На автомобильных ГУ с Android 9 (API 28) кастомный SystemUI часто падает при обновлении
+        // тяжёлого Media3 MediaStyle-уведомления с CommandButton и DataSourceBitmapLoader.
+        // Используем лёгкое безопасное foreground-уведомление вместо MediaStyle на Car/API<=28.
+        if (com.tohsoft.music.BuildConfig.IS_CAR_EDITION || Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+            promoteToForegroundImmediately()
+            return
+        }
+        try {
+            super.onUpdateNotification(session, startInForegroundRequired)
+        } catch (_: Throwable) {
+            promoteToForegroundImmediately()
+        }
     }
 
     private fun promoteToForegroundImmediately() {
