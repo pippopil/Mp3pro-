@@ -740,21 +740,27 @@ fun TopTabsBar(
                         maxLines = 1
                     )
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     // Ярлык бесплатных стриминг-аккаунтов (Audius / Spotify / VK / SC / Яндекс)
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(17.dp),
                         color = if (hasActiveAccount) Color(0x3300C996) else Color(0x2238BDF8),
                         border = BorderStroke(1.dp, if (hasActiveAccount) ColorTurquoise else Color(0x4438BDF8)),
-                        modifier = Modifier.clickable { onOpenAccountsModal() }
+                        modifier = Modifier
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(17.dp))
+                            .clickable { onOpenAccountsModal() }
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                            modifier = Modifier.padding(horizontal = 9.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("👤", fontSize = 12.sp)
+                            Text("👤", fontSize = 13.sp)
                             if (accountsCount > 0) {
-                                Spacer(Modifier.width(3.dp))
+                                Spacer(Modifier.width(4.dp))
                                 Text(
                                     text = "${accountsCount}",
                                     color = if (hasActiveAccount) ColorTurquoise else Color(0xFF7DD3FC),
@@ -764,45 +770,61 @@ fun TopTabsBar(
                             }
                         }
                     }
-                    Spacer(Modifier.width(5.dp))
                     // Ярлык вывода звука на Яндекс Станцию / Bluetooth-колонку
-                    IconButton(
-                        onClick = onOpenBluetoothDialog,
+                    Surface(
+                        shape = CircleShape,
+                        color = when {
+                            isYandexStationOutputActive -> Color(0x44A855F7)
+                            isBluetoothOutputActive -> Color(0x4438BDF8)
+                            else -> Color(0x2238BDF8)
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            when {
+                                isYandexStationOutputActive -> Color(0x88A855F7)
+                                isBluetoothOutputActive -> Color(0x8838BDF8)
+                                else -> Color(0x4438BDF8)
+                            }
+                        ),
                         modifier = Modifier
-                            .size(32.dp)
-                            .background(
-                                when {
-                                    isYandexStationOutputActive -> Color(0x44A855F7)
-                                    isBluetoothOutputActive -> Color(0x4438BDF8)
-                                    else -> Color(0x2238BDF8)
-                                },
-                                CircleShape
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .clickable { onOpenBluetoothDialog() }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = if (isBluetoothOutputActive) "🔊" else "📡",
+                                fontSize = 14.sp
                             )
-                    ) {
-                        Text(
-                            text = if (isBluetoothOutputActive) "🔊" else "📡",
-                            fontSize = 13.sp
-                        )
+                        }
                     }
-                    Spacer(Modifier.width(5.dp))
                     // Ярлык Яндекс Музыка
-                    IconButton(
-                        onClick = onOpenYandexModal,
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0x22FFCC00),
+                        border = BorderStroke(1.dp, Color(0x55FFCC00)),
                         modifier = Modifier
-                            .size(32.dp)
-                            .background(Color(0x22FFCC00), CircleShape)
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .clickable { onOpenYandexModal() }
                     ) {
-                        Text("🟡", fontSize = 13.sp)
+                        Box(contentAlignment = Alignment.Center) {
+                            Text("🟡", fontSize = 14.sp)
+                        }
                     }
-                    Spacer(Modifier.width(5.dp))
                     // Ярлык 10-полосный эквалайзер
-                    IconButton(
-                        onClick = onOpenEqualizer,
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0x2200C996),
+                        border = BorderStroke(1.dp, Color(0x5500C996)),
                         modifier = Modifier
-                            .size(32.dp)
-                            .background(Color(0x2200C996), CircleShape)
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .clickable { onOpenEqualizer() }
                     ) {
-                        Text("🎚", fontSize = 13.sp)
+                        Box(contentAlignment = Alignment.Center) {
+                            Text("🎚", fontSize = 14.sp)
+                        }
                     }
                 }
             }
