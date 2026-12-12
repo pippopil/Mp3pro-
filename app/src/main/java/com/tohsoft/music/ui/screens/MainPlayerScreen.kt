@@ -114,6 +114,8 @@ fun MainPlayerScreen(
     onToggleEq: (Boolean) -> Unit,
     onSelectEqPreset: (String) -> Unit,
     onEqBandChange: (Int, Int) -> Unit,
+    onEqBandFreqChange: (Int, Int) -> Unit = { _, _ -> },
+    onEqBandQChange: (Int, Float) -> Unit = { _, _ -> },
     onBassBoostChange: (Int) -> Unit,
     onVirtualizerChange: (Int) -> Unit,
     onLoudnessChange: (Int) -> Unit,
@@ -124,6 +126,10 @@ fun MainPlayerScreen(
     onOpenYandexModal: () -> Unit,
     onCloseYandexModal: () -> Unit = {},
     onSyncYandex: (String, Boolean) -> Unit,
+    onLoadYandexPlaylists: (String) -> Unit = {},
+    onDownloadYandexPlaylist: (com.tohsoft.music.data.yandex.YandexPlaylistSummary, String) -> Unit = { _, _ -> },
+    onDownloadYandexPlaylistByUrl: (String, String) -> Unit = { _, _ -> },
+    onCancelYandexPlaylistDownload: () -> Unit = {},
     onSearchCover: () -> Unit,
     onSelectGenreFilter: (String) -> Unit,
     onSortChange: (com.tohsoft.music.viewmodel.TrackSortMode) -> Unit = {},
@@ -445,6 +451,8 @@ fun MainPlayerScreen(
                 isEqEnabled = uiState.isEqEnabled,
                 activePreset = uiState.activeEqPreset,
                 bands = uiState.eqBands,
+                bandFreqsHz = uiState.eqBandFreqsHz,
+                bandQFactors = uiState.eqBandQFactors,
                 bassBoost = uiState.bassBoost,
                 virtualizer = uiState.virtualizer,
                 loudness = uiState.loudnessGain,
@@ -470,6 +478,8 @@ fun MainPlayerScreen(
                 onToggleExternalEqSafeMode = onToggleExternalEqSafeMode,
                 onSelectPreset = onSelectEqPreset,
                 onBandChange = onEqBandChange,
+                onBandFreqChange = onEqBandFreqChange,
+                onBandQChange = onEqBandQChange,
                 onBassBoostChange = onBassBoostChange,
                 onVirtualizerChange = onVirtualizerChange,
                 onLoudnessChange = onLoudnessChange,
@@ -512,8 +522,17 @@ fun MainPlayerScreen(
                 isSyncing = uiState.isYandexSyncing,
                 progress = uiState.yandexSyncProgress,
                 statusText = uiState.yandexSyncStatus,
+                userPlaylists = uiState.yandexUserPlaylists,
+                isLoadingPlaylists = uiState.isLoadingYandexPlaylists,
+                isDownloadingPlaylist = uiState.isDownloadingYandexPlaylist,
+                playlistDownloadProgress = uiState.yandexPlaylistDownloadProgress,
+                playlistDownloadStatus = uiState.yandexPlaylistDownloadStatus,
                 onDismiss = onCloseYandexModal,
-                onSync = onSyncYandex
+                onSync = onSyncYandex,
+                onLoadPlaylists = onLoadYandexPlaylists,
+                onDownloadPlaylist = onDownloadYandexPlaylist,
+                onDownloadPlaylistByUrl = onDownloadYandexPlaylistByUrl,
+                onCancelPlaylistDownload = onCancelYandexPlaylistDownload
             )
         }
 
@@ -3202,13 +3221,24 @@ fun YandexSyncModal(
     isSyncing: Boolean,
     progress: Int,
     statusText: String,
+    userPlaylists: List<com.tohsoft.music.data.yandex.YandexPlaylistSummary> = emptyList(),
+    isLoadingPlaylists: Boolean = false,
+    isDownloadingPlaylist: Boolean = false,
+    playlistDownloadProgress: Int = 0,
+    playlistDownloadStatus: String = "",
     onDismiss: () -> Unit,
-    onSync: (String, Boolean) -> Unit
+    onSync: (String, Boolean) -> Unit,
+    onLoadPlaylists: (String) -> Unit = {},
+    onDownloadPlaylist: (com.tohsoft.music.data.yandex.YandexPlaylistSummary, String) -> Unit = { _, _ -> },
+    onDownloadPlaylistByUrl: (String, String) -> Unit = { _, _ -> },
+    onCancelPlaylistDownload: () -> Unit = {}
 ) {
     var tokenInput by remember { mutableStateOf("") }
+    var playlistUrlInput by remember { mutableStateOf("") }
     var downloadOffline by remember { mutableStateOf(false) }
     var showYandexWebView by remember { mutableStateOf(false) }
     var forceFreshLogin by remember { mutableStateOf(false) }
+    val busy = isSyncing || isDownloadingPlaylist
 
     if (showYandexWebView) {
         com.tohsoft.music.ui.components.YandexOAuthWebViewDialog(
@@ -3223,7 +3253,7 @@ fun YandexSyncModal(
     }
 
     AlertDialog(
-        onDismissRequest = { if (!isSyncing) onDismiss() },
+        onDismissRequest = { if (!busy) onDismiss() },
         containerColor = Color(0xFF14192B),
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3233,7 +3263,11 @@ fun YandexSyncModal(
             }
         },
         text = {
-            Column(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+            ) {
                 Text(
                     text = if (!downloadOffline) {
                         "Загружает «Мне нравится» за пару секунд (320 kbps + умный кэш). Любой нужный трек можно скачать отдельно кнопкой ⬇ в списке, а при пропадании сети онлайн-треки проскакиваются автоматически."
@@ -3257,7 +3291,7 @@ fun YandexSyncModal(
                         border = BorderStroke(1.dp, if (!downloadOffline) ColorTurquoise else Color(0x22FFFFFF)),
                         modifier = Modifier
                             .weight(1f)
-                            .clickable(enabled = !isSyncing) { downloadOffline = false }
+                            .clickable(enabled = !busy) { downloadOffline = false }
                     ) {
                         Text(
                             text = "⚡ Потоково (сеть)",
@@ -3274,7 +3308,7 @@ fun YandexSyncModal(
                         border = BorderStroke(1.dp, if (downloadOffline) ColorYandexGold else Color(0x22FFFFFF)),
                         modifier = Modifier
                             .weight(1f)
-                            .clickable(enabled = !isSyncing) { downloadOffline = true }
+                            .clickable(enabled = !busy) { downloadOffline = true }
                     ) {
                         Text(
                             text = "💾 Скачать MP3",
@@ -3293,7 +3327,7 @@ fun YandexSyncModal(
                         forceFreshLogin = false
                         showYandexWebView = true
                     },
-                    enabled = !isSyncing,
+                    enabled = !busy,
                     modifier = Modifier.fillMaxWidth(),
                     colors = ButtonDefaults.buttonColors(containerColor = ColorYandexGold),
                     shape = RoundedCornerShape(10.dp)
@@ -3311,7 +3345,7 @@ fun YandexSyncModal(
                         forceFreshLogin = true
                         showYandexWebView = true
                     },
-                    enabled = !isSyncing,
+                    enabled = !busy,
                     modifier = Modifier.fillMaxWidth(),
                     border = BorderStroke(1.dp, ColorYandexGold.copy(alpha = 0.5f)),
                     shape = RoundedCornerShape(10.dp)
@@ -3338,7 +3372,7 @@ fun YandexSyncModal(
                         focusedBorderColor = ColorYandexGold,
                         unfocusedBorderColor = Color(0x44FFFFFF)
                     ),
-                    enabled = !isSyncing
+                    enabled = !busy
                 )
 
                 if (isSyncing) {
@@ -3365,12 +3399,159 @@ fun YandexSyncModal(
                         lineHeight = 16.sp
                     )
                 }
+
+                // Секция скачивания произвольных плейлистов Яндекс Музыки целиком
+                Spacer(Modifier.height(14.dp))
+                HorizontalDivider(color = Color(0x26FFFFFF))
+                Spacer(Modifier.height(12.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        "📥 Плейлисты целиком (320 kbps)",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
+                    TextButton(
+                        onClick = { onLoadPlaylists(tokenInput) },
+                        enabled = !busy && !isLoadingPlaylists,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            if (isLoadingPlaylists) "Загрузка..." else "Мои плейлисты",
+                            color = ColorTurquoise,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = playlistUrlInput,
+                    onValueChange = { playlistUrlInput = it },
+                    label = { Text("Ссылка на любой плейлист Яндекса", color = ColorTextMuted, fontSize = 11.sp) },
+                    placeholder = { Text("music.yandex.ru/users/.../playlists/...", color = Color(0x55FFFFFF), fontSize = 11.sp) },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        focusedBorderColor = ColorTurquoise,
+                        unfocusedBorderColor = Color(0x33FFFFFF)
+                    ),
+                    enabled = !busy
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { onDownloadPlaylistByUrl(playlistUrlInput, tokenInput) },
+                        enabled = !busy && playlistUrlInput.isNotBlank(),
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(containerColor = ColorTurquoise),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text(
+                            if (isDownloadingPlaylist) "Скачивание..." else "⬇ Скачать по ссылке",
+                            color = Color.Black,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    if (isDownloadingPlaylist) {
+                        OutlinedButton(
+                            onClick = onCancelPlaylistDownload,
+                            border = BorderStroke(1.dp, Color(0xFFF87171)),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Стоп", color = Color(0xFFF87171), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+
+                if (userPlaylists.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    userPlaylists.take(8).forEach { pl ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0x16FFFFFF),
+                            border = BorderStroke(1.dp, Color(0x22FFFFFF)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = pl.title,
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${pl.trackCount} треков",
+                                        color = ColorTextMuted,
+                                        fontSize = 10.sp
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Button(
+                                    onClick = { onDownloadPlaylist(pl, tokenInput) },
+                                    enabled = !busy,
+                                    colors = ButtonDefaults.buttonColors(containerColor = ColorYandexGold),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text("⬇ Всё", color = Color.Black, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (isDownloadingPlaylist) {
+                    Spacer(Modifier.height(10.dp))
+                    LinearProgressIndicator(
+                        progress = { playlistDownloadProgress / 100f },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = ColorTurquoise,
+                        trackColor = Color(0x3300C996)
+                    )
+                }
+
+                if (playlistDownloadStatus.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    val plStatusColor = when {
+                        isDownloadingPlaylist -> ColorTurquoise
+                        playlistDownloadStatus.startsWith("Успешно") || playlistDownloadStatus.startsWith("Найдено") -> ColorTurquoise
+                        else -> Color(0xFFF87171)
+                    }
+                    Text(
+                        text = playlistDownloadStatus,
+                        color = plStatusColor,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp
+                    )
+                }
             }
         },
         confirmButton = {
             Button(
                 onClick = { onSync(tokenInput, downloadOffline) },
-                enabled = !isSyncing,
+                enabled = !busy,
                 colors = ButtonDefaults.buttonColors(containerColor = ColorYandexGold)
             ) {
                 Text(
@@ -3381,9 +3562,9 @@ fun YandexSyncModal(
             }
         },
         dismissButton = {
-            if (!isSyncing) {
+            if (!busy) {
                 TextButton(onClick = onDismiss) {
-                    Text("Отмена", color = ColorTextMuted)
+                    Text("Закрыть", color = ColorTextMuted)
                 }
             }
         }

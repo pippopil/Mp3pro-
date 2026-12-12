@@ -82,4 +82,54 @@ class AudiophileDspBiquadTest {
         assertTrue("positive peak smoothly limited <= 1.0", highPos in 0.95f..1.0f)
         assertTrue("negative peak smoothly limited >= -1.0", highNeg in -1.0f..-0.95f)
     }
+
+    @Test
+    fun parametricCustomFrequenciesAndQFactorsRemainStable() {
+        val customFreqs = doubleArrayOf(28.0, 105.0, 275.0, 807.0, 4460.0, 10200.0, 16500.0)
+        val customQs = doubleArrayOf(0.3, 0.70, 1.38, 2.21, 5.0)
+        for (freq in customFreqs) {
+            for (q in customQs) {
+                val c = AudiophileDSPProcessor.computePeakingBiquad(48000.0, freq, 8.5, q)
+                assertTrue("finite b0 for f=$freq q=$q", c.b0.isFinite())
+                assertTrue("stable a2 for f=$freq q=$q", abs(c.a2) < 1.0)
+                assertTrue("stable a1 for f=$freq q=$q", abs(c.a1) < 1.0 + c.a2 + 1e-6)
+            }
+        }
+    }
+
+    @Test
+    fun networkErrorDetectionDoesNotFalseMatchAudioOrVersionStrings() {
+        // Must NOT match substrings like "audio", "version", "session"
+        assertTrue(
+            !com.tohsoft.music.viewmodel.MusicPlayerViewModel.isLikelyNetworkError(
+                errorCode = null,
+                reason = "Unsupported audio format"
+            )
+        )
+        assertTrue(
+            !com.tohsoft.music.viewmodel.MusicPlayerViewModel.isLikelyNetworkError(
+                errorCode = null,
+                reason = "Invalid session version"
+            )
+        )
+        // Must match Media3 network codes & genuine network errors
+        assertTrue(
+            com.tohsoft.music.viewmodel.MusicPlayerViewModel.isLikelyNetworkError(
+                errorCode = 2001,
+                reason = "Source error"
+            )
+        )
+        assertTrue(
+            com.tohsoft.music.viewmodel.MusicPlayerViewModel.isLikelyNetworkError(
+                errorCode = null,
+                reason = "java.io.IOException: Connection reset"
+            )
+        )
+        assertTrue(
+            com.tohsoft.music.viewmodel.MusicPlayerViewModel.isLikelyNetworkError(
+                errorCode = null,
+                reason = "Unable to resolve host api.music.yandex.net"
+            )
+        )
+    }
 }

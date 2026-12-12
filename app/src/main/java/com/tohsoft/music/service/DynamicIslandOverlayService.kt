@@ -196,11 +196,15 @@ class DynamicIslandOverlayService : Service() {
         val density = resources.displayMetrics.density
         fun dp(v: Float) = (v * density).toInt()
 
+        val metrics = resources.displayMetrics
+        val maxOffsetX = ((metrics.widthPixels / 2) - dp(40f)).coerceAtLeast(dp(60f))
+        val maxOffsetY = (metrics.heightPixels - dp(64f)).coerceAtLeast(dp(120f))
+
         val islandPrefs = getSharedPreferences("mp3_player_pro_island_prefs", Context.MODE_PRIVATE)
         val defaultX = dp(52f) // Смещаем вправо по умолчанию, чтобы не перекрывать центральную селфи-камеру
         val defaultY = dp(8f)
-        val savedX = islandPrefs.getInt("island_x", defaultX)
-        val savedY = islandPrefs.getInt("island_y", defaultY)
+        val savedX = islandPrefs.getInt("island_x", defaultX).coerceIn(-maxOffsetX, maxOffsetX)
+        val savedY = islandPrefs.getInt("island_y", defaultY).coerceIn(0, maxOffsetY)
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -262,8 +266,8 @@ class DynamicIslandOverlayService : Service() {
                         val dy = (event.rawY - initialTouchY).toInt()
                         if (Math.abs(dx) > dp(4f) || Math.abs(dy) > dp(4f)) {
                             isDragging = true
-                            params.x = initialX + dx
-                            params.y = initialY + dy
+                            params.x = (initialX + dx).coerceIn(-maxOffsetX, maxOffsetX)
+                            params.y = (initialY + dy).coerceIn(0, maxOffsetY)
                             try {
                                 windowManager?.updateViewLayout(overlayLayout, params)
                             } catch (ignored: Exception) {}
@@ -350,15 +354,17 @@ class DynamicIslandOverlayService : Service() {
         pillLayout.addView(noteTv)
 
         rootLayout.addView(pillLayout)
-        overlayLayout = rootLayout
-        isShowing = true
-        activeInstance = this
-
         try {
-            windowManager?.addView(overlayLayout, params)
+            windowManager?.addView(rootLayout, params)
+            overlayLayout = rootLayout
+            isShowing = true
+            activeInstance = this
         } catch (ignored: Exception) {
+            overlayLayout = null
             isShowing = false
             activeInstance = null
+            frogAnimator?.cancel()
+            frogAnimator = null
         }
     }
 

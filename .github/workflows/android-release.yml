@@ -23,7 +23,7 @@ permissions:
 
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.ref == 'refs/heads/main' }}
 
 jobs:
   build:
@@ -61,7 +61,7 @@ jobs:
           elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF#refs/tags/v}"
           else
-            VER=$(grep -oE 'ciVersionName \?: "[^"]+"' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)"/\1/')
+            VER=$(grep -oE 'defaultVersionName\s*=\s*"[^"]+"' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)"/\1/')
             VER="${VER:-1.1.2}"
           fi
           VER="${VER%-car}"
@@ -69,9 +69,18 @@ jobs:
           if [[ "$VER" == *beta* ]] || [[ "$VER" == *alpha* ]] || [[ "$VER" == *rc* ]] || [[ "${{ github.event.inputs.is_prerelease }}" == "true" ]]; then
             IS_PRE="true"
           fi
+          BUILD_DATE_UTC=$(date -u +"%Y-%m-%d %H:%M UTC")
+          SHORT_SHA="${GITHUB_SHA::7}"
           echo "VERSION_NAME=$VER" >> $GITHUB_ENV
           echo "IS_PRERELEASE=$IS_PRE" >> $GITHUB_ENV
-          echo "Determined version: $VER (prerelease=$IS_PRE)"
+          echo "BUILD_DATE_UTC=$BUILD_DATE_UTC" >> $GITHUB_ENV
+          echo "SHORT_SHA=$SHORT_SHA" >> $GITHUB_ENV
+          if [ "${{ github.ref }}" = "refs/heads/main" ] || [[ "${{ github.ref }}" == refs/tags/v* ]] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "IS_RELEASE_RUN=true" >> $GITHUB_ENV
+          else
+            echo "IS_RELEASE_RUN=false" >> $GITHUB_ENV
+          fi
+          echo "Determined version: $VER (prerelease=$IS_PRE, sha=$SHORT_SHA, build=$BUILD_DATE_UTC)"
 
       - name: 🔐 Decode Permanent Release Keystore
         env:
@@ -86,9 +95,12 @@ jobs:
             echo "RELEASE_KEYSTORE_PATH=$KS_FILE" >> $GITHUB_ENV
             echo "HAS_RELEASE_KEYSTORE=true" >> $GITHUB_ENV
             echo "Permanent release keystore decoded successfully ($(wc -c < "$KS_FILE") bytes)"
+          elif [ "${{ env.IS_RELEASE_RUN }}" = "true" ]; then
+            echo "::error::Permanent release keystore secrets (SIGNING_KEY, KEY_ALIAS, KEY_STORE_PASSWORD, KEY_PASSWORD) are required for tag/release builds!"
+            exit 1
           else
             echo "HAS_RELEASE_KEYSTORE=false" >> $GITHUB_ENV
-            echo "WARNING: Release keystore secrets not set, falling back to debug keystore"
+            echo "Non-release CI verification run on main without signing secrets (debug signing allowed for build check only)"
           fi
 
       - name: 🧪 Run Unit Tests
@@ -97,7 +109,7 @@ jobs:
       - name: 📱 Build Standard Edition (APK & AAB, targetSdk 34)
         env:
           VERSION_NAME: ${{ env.VERSION_NAME }}
-          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+          REQUIRE_RELEASE_SIGNING: ${{ env.IS_RELEASE_RUN }}
           RELEASE_KEYSTORE_PATH: ${{ env.RELEASE_KEYSTORE_PATH }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
@@ -107,7 +119,7 @@ jobs:
       - name: 🚗 Build Car Head Unit Edition (APK, targetSdk 28)
         env:
           VERSION_NAME: ${{ env.VERSION_NAME }}
-          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+          REQUIRE_RELEASE_SIGNING: ${{ env.IS_RELEASE_RUN }}
           RELEASE_KEYSTORE_PATH: ${{ env.RELEASE_KEYSTORE_PATH }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
@@ -136,7 +148,8 @@ jobs:
           echo "Using build-tools: $BUILD_TOOLS"
           sign_and_verify() {
             local APK="$1"
-            echo "=== Aligning, signing & verifying $APK ==="
+            local MAX_SDK="$2"
+            echo "=== Aligning, signing & verifying $APK (maxSdk=${MAX_SDK:-latest}) ==="
             "$BUILD_TOOLS/zipalign" -f -p 4 "$APK" "${APK}.aligned"
             mv "${APK}.aligned" "$APK"
             if [ "$HAS_RELEASE_KEYSTORE" = "true" ] && [ -f "$RELEASE_KEYSTORE_PATH" ]; then
@@ -151,6 +164,9 @@ jobs:
                 --v4-signing-enabled false \
                 --min-sdk-version 21 \
                 "$APK"
+            elif [ "${{ env.IS_RELEASE_RUN }}" = "true" ]; then
+              echo "::error::Refusing to sign release APK without permanent release keystore!"
+              exit 1
             elif [ -f "./debug.keystore" ]; then
               "$BUILD_TOOLS/apksigner" sign \
                 --ks "./debug.keystore" \
@@ -163,24 +179,16 @@ jobs:
                 --v4-signing-enabled false \
                 --min-sdk-version 21 \
                 "$APK"
-            elif [ -f "$HOME/.android/debug.keystore" ]; then
-              "$BUILD_TOOLS/apksigner" sign \
-                --ks "$HOME/.android/debug.keystore" \
-                --ks-pass pass:android \
-                --ks-key-alias androiddebugkey \
-                --key-pass pass:android \
-                --v1-signing-enabled true \
-                --v2-signing-enabled true \
-                --v3-signing-enabled false \
-                --v4-signing-enabled false \
-                --min-sdk-version 21 \
-                "$APK"
             fi
-            "$BUILD_TOOLS/apksigner" verify --verbose --print-certs --min-sdk-version 21 --max-sdk-version 28 "$APK"
+            if [ -n "$MAX_SDK" ]; then
+              "$BUILD_TOOLS/apksigner" verify --verbose --print-certs --min-sdk-version 21 --max-sdk-version "$MAX_SDK" "$APK"
+            else
+              "$BUILD_TOOLS/apksigner" verify --verbose --print-certs --min-sdk-version 21 "$APK"
+            fi
             "$BUILD_TOOLS/aapt2" dump badging "$APK" | head -n 5
           }
-          sign_and_verify "release-standard/MP3PlayerPro.apk"
-          sign_and_verify "release-car/MP3PlayerPro-Car.apk"
+          sign_and_verify "release-standard/MP3PlayerPro.apk" ""
+          sign_and_verify "release-car/MP3PlayerPro-Car.apk" "28"
           rm -f "$RELEASE_KEYSTORE_PATH"
 
       - name: 🚀 Upload Standard Artifacts
@@ -194,6 +202,15 @@ jobs:
         with:
           name: MP3PlayerPro-Car-v${{ env.VERSION_NAME }}
           path: release-car/*
+
+      - name: 🏷️ Update Release Tags to Latest Synced Commit
+        if: github.ref == 'refs/heads/main'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f "v${{ env.VERSION_NAME }}" "${{ github.sha }}"
+          git tag -f "v${{ env.VERSION_NAME }}-car" "${{ github.sha }}"
+          git push origin -f "refs/tags/v${{ env.VERSION_NAME }}" "refs/tags/v${{ env.VERSION_NAME }}-car"
 
       - name: 📱🚗 Publish Combined Latest GitHub Release (Standard + Car HU)
         uses: softprops/action-gh-release@v2
@@ -211,17 +228,18 @@ jobs:
           body: |
             ### 🎵 MP3 Player Pro v${{ env.VERSION_NAME }} — Обе версии (Смартфон + Автомобильное ГУ)
 
-            Обе сборки собраны из одного релиза и подписаны постоянным release-ключом (v1+v2).
+            Обе сборки собраны из коммита `${{ env.SHORT_SHA }}` (${{ env.BUILD_DATE_UTC }}) и подписаны постоянным release-ключом (v1+v2).
 
             #### 📦 Какой файл скачивать:
-            * 🚗 **`MP3PlayerPro-Car.apk`** — **для автомобильного ГУ** (`Android 9+`, нативный `targetSdk 28`, кэш **32 / 64 / 128 МБ**, обход конфликта эквалайзеров включён по умолчанию)
+            * 🚗 **`MP3PlayerPro-Car.apk`** — **для автомобильного ГУ** (`Android 5.1–9.0+`, нативный `targetSdk 28`, кэш **32 / 64 / 128 МБ**, обход конфликта эквалайзеров включён по умолчанию)
             * 📱 **`MP3PlayerPro.apk`** — **для смартфонов и планшетов** (`Android 9–15`, `targetSdk 34`, кэш **64 МБ – 2 ГБ**)
             * 📦 **`MP3PlayerPro.aab`** — подписанный пакет для Google Play / RuStore
 
             #### ✨ Новое в релизе v${{ env.VERSION_NAME }}:
+            * **Единый DSP-тракт без двойной эквализации** — честный 10-полосный и параметрический PRO EQ (реальные частота, добротность Q, Low/High-Shelf и преамп) без конфликта с аппаратным EQ.
+            * **Очередь воспроизведения, таймер сна, синхронизированная лирика и 36-полосный визуализатор** в реальном времени прямо в плеере.
             * **Обход конфликта эквалайзеров** — защита от вылетов со сторонними автозапускающимися эквалайзерами (Poweramp Equalizer, Viper4Android, Wavelet, штатный DSP) всегда доступна в Настройках и на экране Эквалайзера (в версии для ГУ включена по умолчанию).
             * **Выбор кэша в МБ** — **32 / 64 / 128 МБ** в версии для ГУ и **64 / 128 / 512 МБ / 1 ГБ / 2 ГБ** в стандартной версии.
-            * **Поэтапный запуск для ГУ** — отложенная инициализация тяжёлых сервисов до готовности MediaSession и PCM 16-бит вывод звука.
             * **In-App Update** — проверка и установка свежих релизов GitHub прямо из Настроек.
             * **Audio Focus для навигатора** — приглушение музыки или пауза при голосовых подсказках.
             * **Автосохранение краш-логов** в папку `Download/`.
@@ -240,7 +258,7 @@ jobs:
           body: |
             ### 🚗 MP3 Player Pro Car v${{ env.VERSION_NAME }} (Для автомобильного ГУ)
 
-            Специальная сборка для автомобильных головных устройств (**Android 9+**, нативный `targetSdk 28`, постоянный release-ключ, чистая подпись v1+v2).
+            Специальная сборка для автомобильных головных устройств (**Android 5.1–9.0+**, нативный `targetSdk 28`, коммит `${{ env.SHORT_SHA }}`, ${{ env.BUILD_DATE_UTC }}, постоянный release-ключ, чистая подпись v1+v2).
 
             #### 📦 Файл для установки:
             * **`MP3PlayerPro-Car.apk`**

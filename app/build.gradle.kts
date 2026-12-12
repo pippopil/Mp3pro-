@@ -13,12 +13,18 @@ android {
         minSdk = 21
         targetSdk = 34
 
-        // Автоматическое версионирование: при сборке на GitHub Actions подставляются переменные среды
-        val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
-        val ciVersionName = System.getenv("VERSION_NAME")
+        // Детерминированный монотонный versionCode из versionName (1.1.2 -> 10102),
+        // не зависит от счётчика запусков CI и никогда не откатывается назад при обновлении поверх
+        val defaultVersionName = "1.1.2"
+        val ciVersionName = System.getenv("VERSION_NAME")?.trim()?.takeIf { it.isNotBlank() } ?: defaultVersionName
+        val semanticParts = ciVersionName.substringBefore("-").split(".").mapNotNull { it.toIntOrNull() }
+        val deterministicCode = (semanticParts.getOrElse(0) { 1 } * 10000) +
+            (semanticParts.getOrElse(1) { 0 } * 100) +
+            semanticParts.getOrElse(2) { 0 }
+        val overrideCode = System.getenv("VERSION_CODE_OVERRIDE")?.toIntOrNull()
 
-        versionCode = ciRunNumber ?: 112
-        versionName = ciVersionName ?: "1.1.2"
+        versionCode = overrideCode ?: deterministicCode
+        versionName = ciVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         multiDexEnabled = true
@@ -89,7 +95,14 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            val requireReleaseSigning = System.getenv("REQUIRE_RELEASE_SIGNING") == "true"
+            val releaseSigning = signingConfigs.findByName("release")
+            if (requireReleaseSigning && releaseSigning == null) {
+                throw org.gradle.api.GradleException(
+                    "REQUIRE_RELEASE_SIGNING=true, но переменные RELEASE_KEYSTORE_PATH / KEY_ALIAS / KEY_STORE_PASSWORD / KEY_PASSWORD не заданы!"
+                )
+            }
+            signingConfig = releaseSigning ?: signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

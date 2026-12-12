@@ -1,0 +1,27 @@
+# Gradle & Android build artifacts
+.gradle/
+build/
+app/build/
+.build-outputs/
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Local machine configuration & secrets
+local.properties
+*.jks
+*.keystore
+!debug.keystore.base64
+.env
+.env.local
+
+# IDE files
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Non-Android preview/workspace scratch assets
+public/
+.aistudio/

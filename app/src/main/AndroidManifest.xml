@@ -79,6 +79,8 @@
     <application
         android:name=".MP3PlayerApp"
         android:allowBackup="true"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="MP3 Player Pro"
@@ -171,12 +173,6 @@
             </intent-filter>
         </receiver>
 
-        <!-- Служба совместимости для старых интентов и команд уведомлений -->
-        <service
-            android:name=".service.MusicPlaybackService"
-            android:exported="false"
-            android:foregroundServiceType="mediaPlayback" />
-
         <!-- Плавающий островок фронтальной камеры (Dynamic Camera Island) -->
         <service
             android:name=".service.DynamicIslandOverlayService"
@@ -197,6 +193,22 @@
             android:name=".service.GlobalEqualizerService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+
+        <!-- Виджет рабочего стола 4×1 / 4×2 (изменяемый размер, обложка, прогресс и управление треками) -->
+        <receiver
+            android:name=".widget.PlayerWidgetProvider"
+            android:exported="true"
+            android:label="MP3 Player Pro (4×1 / 4×2)">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.tohsoft.music.widget.ACTION_PLAY_PAUSE" />
+                <action android:name="com.tohsoft.music.widget.ACTION_NEXT" />
+                <action android:name="com.tohsoft.music.widget.ACTION_PREV" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/player_widget_info" />
+        </receiver>
 
     </application>
 </manifest>

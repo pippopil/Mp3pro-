@@ -63,14 +63,50 @@ class MediaNotificationService : MediaLibraryService() {
         const val ROOT_ID = "mp3pro_root"
         const val CAT_PLAYLISTS = "cat_playlists"
         const val CAT_SONGS = "cat_songs"
+        const val CAT_ALBUMS = "cat_albums"
+        const val CAT_GENRES = "cat_genres"
         const val CAT_FOLDERS = "cat_folders"
         const val CAT_ACCOUNTS = "cat_accounts"
         const val PREFIX_PLAYLIST = "pl:"
         const val PREFIX_PLAYLIST_YANDEX = "pl:yandex_liked"
+        const val PREFIX_ALBUM = "alb:"
+        const val PREFIX_GENRE = "gen:"
         const val PREFIX_FOLDER = "fld:"
         const val PREFIX_ACCOUNT = "acc:"
         const val ACCOUNT_LOCAL = "local"
         const val PREFIX_SONG = "song:"
+
+        fun normalizeAlbumName(rawAlbum: String): String {
+            val trimmed = rawAlbum.trim()
+            return if (trimmed.isBlank()) "Неизвестный альбом" else trimmed
+        }
+
+        fun normalizeGenreName(rawGenre: String): String {
+            val trimmed = rawGenre.trim()
+            return if (trimmed.isBlank()) "Музыка" else trimmed
+        }
+
+        fun <T> groupItemsByAlbum(items: List<T>, albumSelector: (T) -> String): List<Pair<String, List<T>>> {
+            return items
+                .groupBy { normalizeAlbumName(albumSelector(it)) }
+                .entries
+                .sortedBy { it.key.lowercase() }
+                .map { it.key to it.value }
+        }
+
+        fun <T> groupItemsByGenre(items: List<T>, genreSelector: (T) -> String): List<Pair<String, List<T>>> {
+            return items
+                .groupBy { normalizeGenreName(genreSelector(it)) }
+                .entries
+                .sortedWith(compareByDescending<Map.Entry<String, List<T>>> { it.value.size }.thenBy { it.key.lowercase() })
+                .map { it.key to it.value }
+        }
+
+        fun groupSongsByAlbum(songs: List<Song>): List<Pair<String, List<Song>>> =
+            groupItemsByAlbum(songs) { it.album }
+
+        fun groupSongsByGenre(songs: List<Song>): List<Pair<String, List<Song>>> =
+            groupItemsByGenre(songs) { it.genre }
 
         @Volatile
         var sharedExoPlayer: ExoPlayer? = null
@@ -101,6 +137,12 @@ class MediaNotificationService : MediaLibraryService() {
             sharedExoPlayer = player
         }
 
+        fun detachPlayer(player: ExoPlayer) {
+            if (sharedExoPlayer === player) {
+                sharedExoPlayer = null
+            }
+        }
+
         /**
          * Синхронизирует каталог треков, плейлистов и аккаунтов с Android Auto MediaLibrarySession.
          */
@@ -120,9 +162,12 @@ class MediaNotificationService : MediaLibraryService() {
         mainHandler.post {
             val session = mediaSession ?: return@post
             try {
-                session.notifyChildrenChanged(ROOT_ID, 4, null)
+                val allSongs = findAllKnownSongs()
+                session.notifyChildrenChanged(ROOT_ID, 6, null)
                 session.notifyChildrenChanged(CAT_PLAYLISTS, cachedPlaylists.size + 1, null)
                 session.notifyChildrenChanged(CAT_SONGS, cachedSongs.size, null)
+                session.notifyChildrenChanged(CAT_ALBUMS, groupSongsByAlbum(allSongs).size, null)
+                session.notifyChildrenChanged(CAT_GENRES, groupSongsByGenre(allSongs).size, null)
                 session.notifyChildrenChanged(CAT_FOLDERS, cachedSongs.map { it.folderName }.distinct().size, null)
                 session.notifyChildrenChanged(CAT_ACCOUNTS, cachedAccounts.size + 1, null)
             } catch (_: Exception) {}
@@ -364,6 +409,7 @@ class MediaNotificationService : MediaLibraryService() {
         if (activeInstance === this) {
             activeInstance = null
         }
+        mainHandler.removeCallbacksAndMessages(null)
         mediaSession?.run {
             release()
             mediaSession = null
@@ -415,11 +461,13 @@ class MediaNotificationService : MediaLibraryService() {
         mediaId: String,
         title: String,
         subtitle: String? = null,
-        mediaType: Int = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED
+        mediaType: Int = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
+        artworkUri: Uri? = null
     ): MediaItem {
         val meta = MediaMetadata.Builder()
             .setTitle(title)
             .setSubtitle(subtitle)
+            .setArtworkUri(artworkUri)
             .setIsBrowsable(true)
             .setIsPlayable(false)
             .setMediaType(mediaType)
@@ -511,14 +559,17 @@ class MediaNotificationService : MediaLibraryService() {
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
             val children: List<MediaItem> = when {
                 parentId == ROOT_ID -> {
-                    val yandexCount = findAllKnownSongs().count { it.streamingProvider == "yandex" }
+                    val allKnown = findAllKnownSongs()
+                    val yandexCount = allKnown.count { it.streamingProvider == "yandex" }
                     val playlistsTotal = cachedPlaylists.size + if (yandexCount > 0) 1 else 0
+                    val albumsTotal = groupSongsByAlbum(allKnown).size
+                    val genresTotal = groupSongsByGenre(allKnown).size
                     val foldersTotal = cachedSongs.map { it.folderName }.distinct().size
                     listOf(
                         buildBrowsableItem(
                             CAT_PLAYLISTS,
                             "Плейлисты",
-                            "${playlistsTotal} плейлистов",
+                            "$playlistsTotal плейлистов",
                             MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS
                         ),
                         buildBrowsableItem(
@@ -528,9 +579,21 @@ class MediaNotificationService : MediaLibraryService() {
                             MediaMetadata.MEDIA_TYPE_MUSIC
                         ),
                         buildBrowsableItem(
+                            CAT_ALBUMS,
+                            "Альбомы",
+                            "$albumsTotal альбомов",
+                            MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS
+                        ),
+                        buildBrowsableItem(
+                            CAT_GENRES,
+                            "Жанры",
+                            "$genresTotal жанров",
+                            MediaMetadata.MEDIA_TYPE_FOLDER_GENRES
+                        ),
+                        buildBrowsableItem(
                             CAT_FOLDERS,
                             "Папки",
-                            "${foldersTotal} папок",
+                            "$foldersTotal папок",
                             MediaMetadata.MEDIA_TYPE_FOLDER_MIXED
                         ),
                         buildBrowsableItem(
@@ -574,6 +637,35 @@ class MediaNotificationService : MediaLibraryService() {
                     cachedSongs.map { buildPlayableSongItem(it) }
                 }
 
+                parentId == CAT_ALBUMS -> {
+                    groupSongsByAlbum(findAllKnownSongs()).map { (albumName, list) ->
+                        val artistLabel = list.firstOrNull()?.artist?.takeIf { it.isNotBlank() }
+                        val subtitle = if (artistLabel != null) "$artistLabel · ${list.size} треков" else "${list.size} треков"
+                        val coverUri = list.firstNotNullOfOrNull { s ->
+                            s.coverUrl?.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                                ?: s.albumArtUri
+                        }
+                        buildBrowsableItem(
+                            mediaId = PREFIX_ALBUM + albumName,
+                            title = albumName,
+                            subtitle = subtitle,
+                            mediaType = MediaMetadata.MEDIA_TYPE_ALBUM,
+                            artworkUri = coverUri
+                        )
+                    }
+                }
+
+                parentId == CAT_GENRES -> {
+                    groupSongsByGenre(findAllKnownSongs()).map { (genreName, list) ->
+                        buildBrowsableItem(
+                            mediaId = PREFIX_GENRE + genreName,
+                            title = genreName,
+                            subtitle = "${list.size} треков",
+                            mediaType = MediaMetadata.MEDIA_TYPE_GENRE
+                        )
+                    }
+                }
+
                 parentId == CAT_FOLDERS -> {
                     cachedSongs
                         .groupBy { it.folderName }
@@ -596,7 +688,7 @@ class MediaNotificationService : MediaLibraryService() {
                         buildBrowsableItem(
                             PREFIX_ACCOUNT + ACCOUNT_LOCAL,
                             "Локальные / USB",
-                            "${localCount} треков",
+                            "$localCount треков",
                             MediaMetadata.MEDIA_TYPE_FOLDER_MIXED
                         )
                     )
@@ -628,6 +720,24 @@ class MediaNotificationService : MediaLibraryService() {
                     val pl = cachedPlaylists.firstOrNull { it.id == plId }
                     val byId = findAllKnownSongs().associateBy { it.id }
                     pl?.songIds?.mapNotNull { byId[it] }?.map { buildPlayableSongItem(it) } ?: emptyList()
+                }
+
+                parentId.startsWith(PREFIX_ALBUM) -> {
+                    val albumName = parentId.removePrefix(PREFIX_ALBUM)
+                    lastAutoContextType = "album"
+                    lastAutoContextId = albumName
+                    findAllKnownSongs()
+                        .filter { normalizeAlbumName(it.album) == albumName }
+                        .map { buildPlayableSongItem(it) }
+                }
+
+                parentId.startsWith(PREFIX_GENRE) -> {
+                    val genreName = parentId.removePrefix(PREFIX_GENRE)
+                    lastAutoContextType = "genre"
+                    lastAutoContextId = genreName
+                    findAllKnownSongs()
+                        .filter { normalizeGenreName(it.genre) == genreName }
+                        .map { buildPlayableSongItem(it) }
                 }
 
                 parentId.startsWith(PREFIX_FOLDER) -> {
@@ -666,6 +776,48 @@ class MediaNotificationService : MediaLibraryService() {
             browser: MediaSession.ControllerInfo,
             mediaId: String
         ): ListenableFuture<LibraryResult<MediaItem>> {
+            val browsable: MediaItem? = when {
+                mediaId == ROOT_ID -> buildBrowsableItem(ROOT_ID, "MP3 Player Pro")
+                mediaId == CAT_PLAYLISTS -> buildBrowsableItem(CAT_PLAYLISTS, "Плейлисты", mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS)
+                mediaId == CAT_SONGS -> buildBrowsableItem(CAT_SONGS, "Все треки", mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
+                mediaId == CAT_ALBUMS -> buildBrowsableItem(CAT_ALBUMS, "Альбомы", mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS)
+                mediaId == CAT_GENRES -> buildBrowsableItem(CAT_GENRES, "Жанры", mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_GENRES)
+                mediaId == CAT_FOLDERS -> buildBrowsableItem(CAT_FOLDERS, "Папки", mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
+                mediaId == CAT_ACCOUNTS -> buildBrowsableItem(CAT_ACCOUNTS, "Аккаунты", mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
+                mediaId == PREFIX_PLAYLIST_YANDEX -> buildBrowsableItem(PREFIX_PLAYLIST_YANDEX, "Яндекс: Мне нравится", mediaType = MediaMetadata.MEDIA_TYPE_PLAYLIST)
+                mediaId.startsWith(PREFIX_PLAYLIST) -> {
+                    val plId = mediaId.removePrefix(PREFIX_PLAYLIST)
+                    cachedPlaylists.firstOrNull { it.id == plId }?.let {
+                        buildBrowsableItem(mediaId, it.name, "${it.songIds.size} треков", MediaMetadata.MEDIA_TYPE_PLAYLIST)
+                    }
+                }
+                mediaId.startsWith(PREFIX_ALBUM) -> {
+                    val albumName = mediaId.removePrefix(PREFIX_ALBUM)
+                    buildBrowsableItem(mediaId, albumName, mediaType = MediaMetadata.MEDIA_TYPE_ALBUM)
+                }
+                mediaId.startsWith(PREFIX_GENRE) -> {
+                    val genreName = mediaId.removePrefix(PREFIX_GENRE)
+                    buildBrowsableItem(mediaId, genreName, mediaType = MediaMetadata.MEDIA_TYPE_GENRE)
+                }
+                mediaId.startsWith(PREFIX_FOLDER) -> {
+                    val folderName = mediaId.removePrefix(PREFIX_FOLDER)
+                    buildBrowsableItem(mediaId, folderName, mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
+                }
+                mediaId.startsWith(PREFIX_ACCOUNT) -> {
+                    val accId = mediaId.removePrefix(PREFIX_ACCOUNT)
+                    if (accId == ACCOUNT_LOCAL) {
+                        buildBrowsableItem(mediaId, "Локальные / USB", mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
+                    } else {
+                        cachedAccounts.firstOrNull { it.id == accId }?.let {
+                            buildBrowsableItem(mediaId, it.displayName, "${it.tracks.size} треков", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
+                        }
+                    }
+                }
+                else -> null
+            }
+            if (browsable != null) {
+                return Futures.immediateFuture(LibraryResult.ofItem(browsable, null))
+            }
             val sid = mediaId.removePrefix(PREFIX_SONG).toLongOrNull()
             if (sid != null) {
                 val song = findAllKnownSongs().firstOrNull { it.id == sid }
@@ -689,7 +841,8 @@ class MediaNotificationService : MediaLibraryService() {
                 findAllKnownSongs().count {
                     it.title.contains(q, ignoreCase = true) ||
                         it.artist.contains(q, ignoreCase = true) ||
-                        it.album.contains(q, ignoreCase = true)
+                        it.album.contains(q, ignoreCase = true) ||
+                        it.genre.contains(q, ignoreCase = true)
                 }
             }
             session.notifySearchResultChanged(browser, query, count, params)
@@ -712,7 +865,8 @@ class MediaNotificationService : MediaLibraryService() {
                     .filter {
                         it.title.contains(q, ignoreCase = true) ||
                             it.artist.contains(q, ignoreCase = true) ||
-                            it.album.contains(q, ignoreCase = true)
+                            it.album.contains(q, ignoreCase = true) ||
+                            it.genre.contains(q, ignoreCase = true)
                     }
                     .map { buildPlayableSongItem(it) }
             }

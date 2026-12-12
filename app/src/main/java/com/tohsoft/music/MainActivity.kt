@@ -1,13 +1,10 @@
 package com.tohsoft.music
 
 import android.Manifest
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.PackageManager
 import com.tohsoft.music.service.MediaNotificationService
-import com.tohsoft.music.service.MusicPlaybackService
 import android.app.PendingIntent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -189,16 +186,6 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             }
         }
 
-        val filter = IntentFilter().apply {
-            addAction(MusicPlaybackService.ACTION_APP_SHUTDOWN)
-            addAction(MusicPlaybackService.ACTION_MEDIA_COMMAND)
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(shutdownReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            registerReceiver(shutdownReceiver, filter)
-        }
-
         // Прямой слушатель кнопок из Media3 MediaNotificationService и шторки Android 14+
         val sharedCallbacks = object : MediaNotificationService.MediaCallbacks {
             override fun onPlay() {
@@ -232,23 +219,6 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             }
         }
         MediaNotificationService.mediaCallbacks = sharedCallbacks
-
-        MusicPlaybackService.mediaControlListener = object : MusicPlaybackService.MediaControlListener {
-            override fun onTogglePlayPause() {
-                runOnUiThread { viewModel.togglePlayPause() }
-            }
-            override fun onNext() {
-                runOnUiThread { viewModel.nextSong() }
-            }
-            override fun onPrev() {
-                runOnUiThread { viewModel.prevSong() }
-            }
-            override fun onCloseApp() {
-                runOnUiThread {
-                    finishAffinity()
-                }
-            }
-        }
 
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
@@ -333,6 +303,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     onToggleEq = { viewModel.toggleEqEnabled(it) },
                     onSelectEqPreset = { viewModel.applyEqPreset(it) },
                     onEqBandChange = { band, level -> viewModel.setEqBand(band, level) },
+                    onEqBandFreqChange = { band, freqHz -> viewModel.setEqBandFreq(band, freqHz) },
+                    onEqBandQChange = { band, q -> viewModel.setEqBandQ(band, q) },
                     onBassBoostChange = { viewModel.setBassBoost(it) },
                     onVirtualizerChange = { viewModel.setVirtualizer(it) },
                     onLoudnessChange = { viewModel.setLoudness(it) },
@@ -362,6 +334,10 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     onOpenYandexModal = { viewModel.openYandexModal(true) },
                     onCloseYandexModal = { viewModel.openYandexModal(false) },
                     onSyncYandex = { token, downloadOffline -> viewModel.syncYandexMusic(token, downloadOffline = downloadOffline) },
+                    onLoadYandexPlaylists = { token -> viewModel.loadYandexUserPlaylists(token) },
+                    onDownloadYandexPlaylist = { summary, token -> viewModel.downloadYandexPlaylist(summary, token) },
+                    onDownloadYandexPlaylistByUrl = { url, token -> viewModel.downloadYandexPlaylistByUrl(url, token) },
+                    onCancelYandexPlaylistDownload = { viewModel.cancelYandexPlaylistDownload() },
                     onSearchCover = { viewModel.searchCoverForCurrentSong() },
                     onSelectGenreFilter = { genre -> viewModel.setGenreFilter(genre) },
                     onSortChange = { mode -> viewModel.setSortMode(mode) },
@@ -622,23 +598,6 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         }
     }
 
-    private val shutdownReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            when (intent?.action) {
-                MusicPlaybackService.ACTION_APP_SHUTDOWN -> {
-                    finishAffinity()
-                }
-                MusicPlaybackService.ACTION_MEDIA_COMMAND -> {
-                    when (intent.getStringExtra("command")) {
-                        MusicPlaybackService.ACTION_TOGGLE_PLAY -> viewModel.togglePlayPause()
-                        MusicPlaybackService.ACTION_NEXT -> viewModel.nextSong()
-                        MusicPlaybackService.ACTION_PREV -> viewModel.prevSong()
-                    }
-                }
-            }
-        }
-    }
-
     override fun onStop() {
         super.onStop()
         viewModel.setAppForeground(false)
@@ -683,6 +642,12 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     }
 
     private fun setupCarMediaSession() {
+        // На смартфонах (Standard Edition) медиа-кнопками, шторкой и Bluetooth AVRCP полностью управляет
+        // Media3 MediaLibrarySession в MediaNotificationService — вторая MediaSessionCompat не нужна и мешает.
+        if (!BuildConfig.IS_CAR_EDITION) {
+            com.tohsoft.music.util.CarStartupCoordinator.markActivityMediaSessionReady()
+            return
+        }
         val pendingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         } else {
@@ -909,15 +874,14 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     }
 
     override fun onDestroy() {
+        updateAccelerometerRegistration(false)
         artworkLoadJob?.cancel()
+        cachedArtworkBitmap = null
+        cachedArtworkKey = null
         carMediaSession?.isActive = false
         carMediaSession?.release()
         carMediaSession = null
         MediaNotificationService.mediaCallbacks = null
-        MusicPlaybackService.mediaControlListener = null
-        try {
-            unregisterReceiver(shutdownReceiver)
-        } catch (ignored: Exception) {}
         super.onDestroy()
     }
 
@@ -929,6 +893,15 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        val widgetCommand = intent.getStringExtra(com.tohsoft.music.widget.PlayerWidgetProvider.EXTRA_WIDGET_COMMAND)
+        if (!widgetCommand.isNullOrBlank()) {
+            intent.removeExtra(com.tohsoft.music.widget.PlayerWidgetProvider.EXTRA_WIDGET_COMMAND)
+            when (widgetCommand) {
+                com.tohsoft.music.widget.PlayerWidgetProvider.ACTION_WIDGET_PLAY_PAUSE -> viewModel.togglePlayPause()
+                com.tohsoft.music.widget.PlayerWidgetProvider.ACTION_WIDGET_NEXT -> viewModel.nextSong()
+                com.tohsoft.music.widget.PlayerWidgetProvider.ACTION_WIDGET_PREV -> viewModel.prevSong()
+            }
+        }
         if (intent.action == AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL ||
             intent.action == "android.media.action.DISPLAY_AUDIO_EFFECT_CONTROL_PANEL"
         ) {

@@ -6,6 +6,7 @@ import androidx.media3.common.audio.BaseAudioProcessor
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.pow
 import kotlin.math.sin
@@ -15,9 +16,10 @@ import kotlin.math.tanh
 /**
  * Профессиональная DSP-цепочка для Jetpack Media3 (ExoPlayer).
  * Строгий порядок обработки PCM (16-bit или 32-bit Float):
- *   1. Preamp (-15..+15 dB)
- *   2. 10-полосный Peaking Biquad EQ (независимая история z1/z2 для каждого канала!)
- *   3. Bass Shelf (100 Hz)
+ *   1. Плавный Preamp (-15..+15 dB) со сглаживанием коэффициента усиления (без щелчков)
+ *   2. 10-полосный графический / параметрический Biquad EQ (частота, добротность Q, Low/High-Shelf в PRO-режиме;
+ *      независимая история z1/z2 для каждого канала)
+ *   3. Bass Shelf (110 Hz) + Treble Shelf (7.5 kHz)
  *   4. Опциональный Crossfeed (BS2B, ~0.3 мс задержка между L/R каналами)
  *   5. Soft Limiter (tanh) — СТРОГО последним для полного исключения жёсткого клиппинга.
  */
@@ -28,12 +30,26 @@ class AudiophileDSPProcessor : BaseAudioProcessor() {
             31.0, 63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0
         )
 
+        val DEFAULT_Q_FACTORS = doubleArrayOf(
+            0.70, 1.41, 1.41, 1.41, 1.41, 1.41, 1.41, 1.41, 1.41, 0.70
+        )
+
         data class BiquadCoeffs(
             val b0: Double,
             val b1: Double,
             val b2: Double,
             val a1: Double,
             val a2: Double
+        )
+
+        private data class DspSnapshot(
+            val version: Long,
+            val gainsDb: DoubleArray,
+            val freqsHz: DoubleArray,
+            val qFactors: DoubleArray,
+            val parametricMode: Boolean,
+            val bassShelfGainDb: Double,
+            val trebleShelfGainDb: Double
         )
 
         /**
@@ -46,7 +62,7 @@ class AudiophileDSPProcessor : BaseAudioProcessor() {
             gainDb: Double,
             qFactor: Double = 1.41
         ): BiquadCoeffs {
-            if (kotlin.math.abs(gainDb) < 0.01 || sampleRate <= 0.0 || centerFreqHz >= sampleRate * 0.45) {
+            if (abs(gainDb) < 0.01 || sampleRate <= 0.0 || centerFreqHz <= 0.0 || centerFreqHz >= sampleRate * 0.45) {
                 return BiquadCoeffs(1.0, 0.0, 0.0, 0.0, 0.0)
             }
             val a = 10.0.pow(gainDb / 40.0)
@@ -66,7 +82,7 @@ class AudiophileDSPProcessor : BaseAudioProcessor() {
         }
 
         /**
-         * Расчёт коэффициентов Low-Shelf (полка 100 Гц для BassBoost).
+         * Расчёт коэффициентов Low-Shelf (полка для BassBoost или нижней полосы параметрического EQ).
          */
         fun computeLowShelfBiquad(
             sampleRate: Double,
@@ -74,14 +90,16 @@ class AudiophileDSPProcessor : BaseAudioProcessor() {
             gainDb: Double,
             slope: Double = 0.8
         ): BiquadCoeffs {
-            if (kotlin.math.abs(gainDb) < 0.01 || sampleRate <= 0.0 || cutoffHz >= sampleRate * 0.45) {
+            if (abs(gainDb) < 0.01 || sampleRate <= 0.0 || cutoffHz <= 0.0 || cutoffHz >= sampleRate * 0.45) {
                 return BiquadCoeffs(1.0, 0.0, 0.0, 0.0, 0.0)
             }
             val a = 10.0.pow(gainDb / 40.0)
             val omega = 2.0 * PI * cutoffHz / sampleRate
             val sn = sin(omega)
             val cs = cos(omega)
-            val alpha = (sn / 2.0) * sqrt((a + 1.0 / a) * (1.0 / slope - 1.0) + 2.0)
+            val safeSlope = slope.coerceIn(0.35, 1.0)
+            val radicand = ((a + 1.0 / a) * (1.0 / safeSlope - 1.0) + 2.0).coerceAtLeast(0.0)
+            val alpha = (sn / 2.0) * sqrt(radicand)
             val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
 
             val b0 = a * ((a + 1.0) - (a - 1.0) * cs + twoSqrtAAlpha)
@@ -95,7 +113,7 @@ class AudiophileDSPProcessor : BaseAudioProcessor() {
         }
 
         /**
-         * Расчёт коэффициентов High-Shelf (полка 7.5 кГц для регулятора «Выс.»).
+         * Расчёт коэффициентов High-Shelf (полка 7.5 кГц или верхней полосы параметрического EQ).
          */
         fun computeHighShelfBiquad(
             sampleRate: Double,
@@ -103,14 +121,16 @@ class AudiophileDSPProcessor : BaseAudioProcessor() {
             gainDb: Double,
             slope: Double = 0.8
         ): BiquadCoeffs {
-            if (kotlin.math.abs(gainDb) < 0.01 || sampleRate <= 0.0 || cutoffHz >= sampleRate * 0.45) {
+            if (abs(gainDb) < 0.01 || sampleRate <= 0.0 || cutoffHz <= 0.0 || cutoffHz >= sampleRate * 0.45) {
                 return BiquadCoeffs(1.0, 0.0, 0.0, 0.0, 0.0)
             }
             val a = 10.0.pow(gainDb / 40.0)
             val omega = 2.0 * PI * cutoffHz / sampleRate
             val sn = sin(omega)
             val cs = cos(omega)
-            val alpha = (sn / 2.0) * sqrt((a + 1.0 / a) * (1.0 / slope - 1.0) + 2.0)
+            val safeSlope = slope.coerceIn(0.35, 1.0)
+            val radicand = ((a + 1.0 / a) * (1.0 / safeSlope - 1.0) + 2.0).coerceAtLeast(0.0)
+            val alpha = (sn / 2.0) * sqrt(radicand)
             val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
 
             val b0 = a * ((a + 1.0) + (a - 1.0) * cs + twoSqrtAAlpha)
@@ -128,7 +148,7 @@ class AudiophileDSPProcessor : BaseAudioProcessor() {
          */
         fun softLimit(sample: Float): Float {
             val threshold = 0.95f
-            val absVal = kotlin.math.abs(sample)
+            val absVal = abs(sample)
             if (absVal <= threshold) return sample
             val excess = (absVal - threshold) / (1.0f - threshold)
             val limited = threshold + (1.0f - threshold) * tanh(excess.toDouble()).toFloat()
@@ -139,14 +159,35 @@ class AudiophileDSPProcessor : BaseAudioProcessor() {
     @Volatile private var dspEnabled: Boolean = true
     @Volatile private var limiterEnabled: Boolean = true
     @Volatile private var crossfeedEnabled: Boolean = false
-    @Volatile private var preampLinear: Float = 1.0f
-    @Volatile private var bassShelfGainDb: Double = 0.0
-    @Volatile private var trebleShelfGainDb: Double = 0.0
-    private val bandGainsDb = DoubleArray(10) { 0.0 }
+    @Volatile private var targetPreampLinear: Float = 1.0f
 
+    // Синхронизированное состояние для записи с UI/Main потока и lock-free чтения аудио-потоком
+    private val paramLock = Any()
+    private var snapshotVersion: Long = 1L
+    private val stagedGainsDb = DoubleArray(10) { 0.0 }
+    private val stagedFreqsHz = CENTER_FREQUENCIES_HZ.copyOf()
+    private val stagedQFactors = DEFAULT_Q_FACTORS.copyOf()
+    private var stagedParametricMode: Boolean = false
+    private var stagedBassShelfGainDb: Double = 0.0
+    private var stagedTrebleShelfGainDb: Double = 0.0
+
+    @Volatile
+    private var publishedSnapshot: DspSnapshot = DspSnapshot(
+        version = 1L,
+        gainsDb = stagedGainsDb.copyOf(),
+        freqsHz = stagedFreqsHz.copyOf(),
+        qFactors = stagedQFactors.copyOf(),
+        parametricMode = false,
+        bassShelfGainDb = 0.0,
+        trebleShelfGainDb = 0.0
+    )
+
+    // Поля аудио-потока
+    private var appliedSnapshotVersion: Long = -1L
+    private var appliedSampleRateHz: Double = -1.0
+    private var smoothedPreampLinear: Float = 1.0f
     @Volatile private var sampleRateHz: Double = 44100.0
     @Volatile private var channels: Int = 2
-    @Volatile private var coeffsDirty: Boolean = true
 
     // Коэффициенты 10 полос + 1 bass shelf + 1 treble shelf
     private val eqCoeffs = Array(10) { BiquadCoeffs(1.0, 0.0, 0.0, 0.0, 0.0) }
@@ -172,6 +213,19 @@ class AudiophileDSPProcessor : BaseAudioProcessor() {
     private var delayBufR = FloatArray(64)
     private var delayPos = 0
 
+    private fun publishSnapshotLocked() {
+        snapshotVersion++
+        publishedSnapshot = DspSnapshot(
+            version = snapshotVersion,
+            gainsDb = stagedGainsDb.copyOf(),
+            freqsHz = stagedFreqsHz.copyOf(),
+            qFactors = stagedQFactors.copyOf(),
+            parametricMode = stagedParametricMode,
+            bassShelfGainDb = stagedBassShelfGainDb,
+            trebleShelfGainDb = stagedTrebleShelfGainDb
+        )
+    }
+
     fun setEnabled(enabled: Boolean) {
         dspEnabled = enabled
     }
@@ -184,41 +238,85 @@ class AudiophileDSPProcessor : BaseAudioProcessor() {
         crossfeedEnabled = enabled
     }
 
+    fun setParametricMode(enabled: Boolean) {
+        synchronized(paramLock) {
+            if (stagedParametricMode != enabled) {
+                stagedParametricMode = enabled
+                publishSnapshotLocked()
+            }
+        }
+    }
+
     fun setPreampDb(db: Float) {
         val clamped = db.coerceIn(-15f, 15f)
-        preampLinear = 10.0.pow(clamped / 20.0).toFloat()
+        targetPreampLinear = 10.0.pow(clamped / 20.0).toFloat()
     }
 
     fun setBandGainDb(bandIndex: Int, gainDb: Float) {
-        if (bandIndex in 0..9) {
-            bandGainsDb[bandIndex] = gainDb.coerceIn(-15f, 15f).toDouble()
-            coeffsDirty = true
+        if (bandIndex !in 0..9) return
+        synchronized(paramLock) {
+            stagedGainsDb[bandIndex] = gainDb.coerceIn(-15f, 15f).toDouble()
+            publishSnapshotLocked()
         }
     }
 
     fun setAllBandsDb(levels: List<Int>) {
-        for (i in 0 until minOf(10, levels.size)) {
-            bandGainsDb[i] = levels[i].coerceIn(-15, 15).toDouble()
+        synchronized(paramLock) {
+            for (i in 0 until minOf(10, levels.size)) {
+                stagedGainsDb[i] = levels[i].coerceIn(-15, 15).toDouble()
+            }
+            publishSnapshotLocked()
         }
-        coeffsDirty = true
+    }
+
+    fun setAllBandsParametric(freqsHz: List<Int>, qFactors: List<Float>) {
+        synchronized(paramLock) {
+            for (i in 0 until minOf(10, freqsHz.size)) {
+                stagedFreqsHz[i] = freqsHz[i].coerceIn(20, 20000).toDouble()
+            }
+            for (i in 0 until minOf(10, qFactors.size)) {
+                stagedQFactors[i] = qFactors[i].coerceIn(0.3f, 10.0f).toDouble()
+            }
+            publishSnapshotLocked()
+        }
+    }
+
+    fun setBandFrequencyHz(bandIndex: Int, freqHz: Int) {
+        if (bandIndex !in 0..9) return
+        synchronized(paramLock) {
+            stagedFreqsHz[bandIndex] = freqHz.coerceIn(20, 20000).toDouble()
+            publishSnapshotLocked()
+        }
+    }
+
+    fun setBandQFactor(bandIndex: Int, qFactor: Float) {
+        if (bandIndex !in 0..9) return
+        synchronized(paramLock) {
+            stagedQFactors[bandIndex] = qFactor.coerceIn(0.3f, 10.0f).toDouble()
+            publishSnapshotLocked()
+        }
     }
 
     fun setBassShelfFromPercent(percent: Int) {
         val clamped = percent.coerceIn(0, 100)
-        // Насыщенная басовая полка до +10.5 dB на 110 Гц для ощутимого глубокого НЧ-панча
-        bassShelfGainDb = (clamped / 100.0) * 10.5
-        coeffsDirty = true
+        synchronized(paramLock) {
+            // Насыщенная басовая полка до +10.5 dB на 110 Гц для ощутимого глубокого НЧ-панча
+            stagedBassShelfGainDb = (clamped / 100.0) * 10.5
+            publishSnapshotLocked()
+        }
     }
 
     fun setTrebleShelfFromPercent(percent: Int) {
         val clamped = percent.coerceIn(0, 100)
-        // 30% = 0 dB (нейтрально), 0% = -3.6 dB, 100% = +7.0 dB на 7.5 кГц
-        trebleShelfGainDb = if (clamped >= 30) {
-            ((clamped - 30) / 70.0) * 7.0
-        } else {
-            ((clamped - 30) / 30.0) * 3.6
+        synchronized(paramLock) {
+            // 30% = 0 dB (нейтрально), 0% = -3.6 dB, 100% = +7.0 dB на 7.5 кГц
+            stagedTrebleShelfGainDb = if (clamped >= 30) {
+                ((clamped - 30) / 70.0) * 7.0
+            } else {
+                ((clamped - 30) / 30.0) * 3.6
+            }
+            publishSnapshotLocked()
         }
-        coeffsDirty = true
     }
 
     private fun isIdentityCoeffs(c: BiquadCoeffs): Boolean {
@@ -226,11 +324,20 @@ class AudiophileDSPProcessor : BaseAudioProcessor() {
     }
 
     private fun updateFilterCoefficientsIfNeeded() {
-        if (!coeffsDirty) return
+        val snap = publishedSnapshot
         val sr = sampleRateHz
+        if (snap.version == appliedSnapshotVersion && sr == appliedSampleRateHz) return
+
         var count = 0
         for (i in 0..9) {
-            val c = computePeakingBiquad(sr, CENTER_FREQUENCIES_HZ[i], bandGainsDb[i], 1.41)
+            val freq = if (snap.parametricMode) snap.freqsHz[i] else CENTER_FREQUENCIES_HZ[i]
+            val q = if (snap.parametricMode) snap.qFactors[i] else 1.41
+            val gain = snap.gainsDb[i]
+            val c = when {
+                snap.parametricMode && i == 0 -> computeLowShelfBiquad(sr, freq, gain, (q / 1.41).coerceIn(0.4, 1.0))
+                snap.parametricMode && i == 9 -> computeHighShelfBiquad(sr, freq, gain, (q / 1.41).coerceIn(0.4, 1.0))
+                else -> computePeakingBiquad(sr, freq, gain, q)
+            }
             eqCoeffs[i] = c
             if (!isIdentityCoeffs(c)) {
                 activeSlotMap[count] = i
@@ -242,7 +349,7 @@ class AudiophileDSPProcessor : BaseAudioProcessor() {
                 count++
             }
         }
-        val bc = computeLowShelfBiquad(sr, 110.0, bassShelfGainDb, 0.78)
+        val bc = computeLowShelfBiquad(sr, 110.0, snap.bassShelfGainDb, 0.78)
         bassCoeffs = bc
         if (!isIdentityCoeffs(bc)) {
             activeSlotMap[count] = 10
@@ -253,7 +360,7 @@ class AudiophileDSPProcessor : BaseAudioProcessor() {
             activeA2[count] = bc.a2
             count++
         }
-        val tc = computeHighShelfBiquad(sr, 7500.0, trebleShelfGainDb, 0.80)
+        val tc = computeHighShelfBiquad(sr, 7500.0, snap.trebleShelfGainDb, 0.80)
         trebleCoeffs = tc
         if (!isIdentityCoeffs(tc)) {
             activeSlotMap[count] = 11
@@ -265,7 +372,8 @@ class AudiophileDSPProcessor : BaseAudioProcessor() {
             count++
         }
         activeFilterCount = count
-        coeffsDirty = false
+        appliedSnapshotVersion = snap.version
+        appliedSampleRateHz = sr
     }
 
     private fun resetFilterStates() {
@@ -276,6 +384,7 @@ class AudiophileDSPProcessor : BaseAudioProcessor() {
         delayBufL.fill(0f)
         delayBufR.fill(0f)
         delayPos = 0
+        smoothedPreampLinear = targetPreampLinear
     }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
@@ -290,7 +399,7 @@ class AudiophileDSPProcessor : BaseAudioProcessor() {
             delayBufL = FloatArray(crossfeedDelaySamples + 16)
             delayBufR = FloatArray(crossfeedDelaySamples + 16)
         }
-        coeffsDirty = true
+        appliedSampleRateHz = -1.0
         resetFilterStates()
         return inputAudioFormat
     }
@@ -313,22 +422,28 @@ class AudiophileDSPProcessor : BaseAudioProcessor() {
 
         val chCount = channels
         val enc = inputAudioFormat.encoding
-        val gain = preampLinear
+        val targetGain = targetPreampLinear
         val doLimiter = limiterEnabled
         val doCrossfeed = crossfeedEnabled && chCount == 2
 
         // Быстрый pass-through без математики: экономит CPU и снижает нагрев при ровном эквалайзере
-        if (activeFilterCount == 0 && kotlin.math.abs(gain - 1.0f) < 1e-4f && !doCrossfeed) {
+        if (activeFilterCount == 0 && abs(targetGain - 1.0f) < 1e-4f && abs(smoothedPreampLinear - 1.0f) < 1e-4f && !doCrossfeed) {
+            smoothedPreampLinear = 1.0f
             outputBuffer.put(inputBuffer)
             outputBuffer.flip()
             AudioWaveformBus.publishFromOutputBuffer(outputBuffer, enc, chCount)
             return
         }
 
+        // Плавное сглаживание преампа (~5 мс) исключает щелчки при быстром вращении ручки
+        val gainAlpha = (1.0f / (sampleRateHz.toFloat() * 0.005f).coerceAtLeast(16f)).coerceIn(0.001f, 0.25f)
+
         if (enc == C.ENCODING_PCM_FLOAT) {
             val frameBytes = chCount * 4
             val frames = remaining / frameBytes
             for (f in 0 until frames) {
+                smoothedPreampLinear += (targetGain - smoothedPreampLinear) * gainAlpha
+                val gain = smoothedPreampLinear
                 if (doCrossfeed) {
                     val lIn = processSingleSample(inputBuffer.float * gain, 0)
                     val rIn = processSingleSample(inputBuffer.float * gain, 1)
@@ -354,6 +469,8 @@ class AudiophileDSPProcessor : BaseAudioProcessor() {
             val frameBytes = chCount * 2
             val frames = remaining / frameBytes
             for (f in 0 until frames) {
+                smoothedPreampLinear += (targetGain - smoothedPreampLinear) * gainAlpha
+                val gain = smoothedPreampLinear
                 if (doCrossfeed) {
                     val lIn = processSingleSample((inputBuffer.short / 32768.0f) * gain, 0)
                     val rIn = processSingleSample((inputBuffer.short / 32768.0f) * gain, 1)

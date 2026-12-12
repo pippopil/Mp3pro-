@@ -393,6 +393,8 @@ fun EqualizerScreen(
     isEqEnabled: Boolean,
     activePreset: String,
     bands: List<Int>,
+    bandFreqsHz: List<Int> = BAND_FREQS,
+    bandQFactors: List<Float> = listOf(0.70f, 1.41f, 1.41f, 1.41f, 1.41f, 1.41f, 1.41f, 1.41f, 1.41f, 0.70f),
     bassBoost: Int,
     virtualizer: Int,
     loudness: Int,
@@ -418,6 +420,8 @@ fun EqualizerScreen(
     onToggleExternalEqSafeMode: (Boolean) -> Unit = {},
     onSelectPreset: (String) -> Unit,
     onBandChange: (Int, Int) -> Unit,
+    onBandFreqChange: (Int, Int) -> Unit = { _, _ -> },
+    onBandQChange: (Int, Float) -> Unit = { _, _ -> },
     onBassBoostChange: (Int) -> Unit,
     onVirtualizerChange: (Int) -> Unit,
     onLoudnessChange: (Int) -> Unit,
@@ -431,7 +435,6 @@ fun EqualizerScreen(
 ) {
     var selectedTab by remember { mutableStateOf(if (isParametricMode) 1 else 0) }
     var isPresetModalOpen by remember { mutableStateOf(false) }
-    val bandQValues = remember { mutableStateListOf(0.70f, 0.85f, 1.20f, 0.87f, 1.10f, 1.41f, 1.60f, 2.21f, 1.0f, 0.75f) }
 
     Box(
         modifier = Modifier
@@ -960,10 +963,21 @@ fun EqualizerScreen(
                                     .fillMaxHeight(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                itemsIndexed(BAND_FREQS) { index, freqHz ->
+                                itemsIndexed(BAND_FREQS) { index, defaultFreqHz ->
                                     val gain = bands.getOrElse(index) { 0 }
-                                    val qVal = bandQValues.getOrElse(index) { 1.41f }
+                                    val currentFreqHz = bandFreqsHz.getOrElse(index) { defaultFreqHz }.coerceIn(20, 20000)
+                                    val qVal = bandQFactors.getOrElse(index) { 1.41f }.coerceIn(0.3f, 5.0f)
                                     val cardBg = BAND_COLORS.getOrElse(index) { ColorPowerampCard }
+                                    val freqLabel = if (currentFreqHz >= 1000) {
+                                        val khz = currentFreqHz / 1000f
+                                        if (currentFreqHz % 1000 == 0) "${currentFreqHz / 1000}K" else String.format("%.1fK", khz)
+                                    } else {
+                                        currentFreqHz.toString()
+                                    }
+                                    // Логарифмическая шкала частоты 20 Гц..20 кГц
+                                    val logMin = ln(20.0)
+                                    val logMax = ln(20000.0)
+                                    val freqFraction = ((ln(currentFreqHz.toDouble()) - logMin) / (logMax - logMin)).toFloat().coerceIn(0f, 1f)
 
                                     Card(
                                         modifier = Modifier
@@ -1032,23 +1046,29 @@ fun EqualizerScreen(
                                                         .fillMaxHeight()
                                                 ) {
                                                     PowerampRotaryDial(
-                                                        value = (qVal / 5f).coerceIn(0f, 1f),
+                                                        value = ((qVal - 0.3f) / 4.7f).coerceIn(0f, 1f),
                                                         label = "Q",
                                                         displayValue = String.format("%.2f", qVal),
                                                         activeColor = ColorNeonCyan,
                                                         sizeDp = 44,
                                                         onValueChange = { frac ->
-                                                            bandQValues[index] = (frac * 5f).coerceIn(0.2f, 5.0f)
+                                                            val nextQ = (0.3f + frac * 4.7f).coerceIn(0.3f, 5.0f)
+                                                            onBandQChange(index, nextQ)
                                                         }
                                                     )
 
                                                     PowerampRotaryDial(
-                                                        value = (index / 9f).coerceIn(0f, 1f),
+                                                        value = freqFraction,
                                                         label = "Част.",
-                                                        displayValue = BAND_FREQS_LABEL[index],
+                                                        displayValue = freqLabel,
                                                         activeColor = ColorNeonLime,
                                                         sizeDp = 44,
-                                                        onValueChange = {}
+                                                        onValueChange = { frac ->
+                                                            val nextHz = exp(logMin + frac.coerceIn(0f, 1f) * (logMax - logMin))
+                                                                .roundToInt()
+                                                                .coerceIn(20, 20000)
+                                                            onBandFreqChange(index, nextHz)
+                                                        }
                                                     )
                                                 }
                                             }
@@ -1065,7 +1085,7 @@ fun EqualizerScreen(
                                                     fontWeight = FontWeight.Bold
                                                 )
                                                 Text(
-                                                    text = BAND_FREQS_LABEL[index] + " Hz",
+                                                    text = "$freqLabel Hz",
                                                     color = ColorTurquoise,
                                                     fontSize = 10.sp,
                                                     fontWeight = FontWeight.Bold
