@@ -732,6 +732,71 @@ fun EqualizerScreen(
 
             Spacer(Modifier.height(6.dp))
 
+            // Quick-access Sound Profile Preset Strip (1-tap switching + full preset library button)
+            val quickPresets = remember {
+                listOf(
+                    "Normal (Плоский)" to "Flat",
+                    "Bass Boost Ultra (Ультра Бас)" to "Bass Boost",
+                    "Deep Sub-Bass (Глубокий саб)" to "Sub-Bass",
+                    "Rock (Рок)" to "Rock",
+                    "Pop (Поп)" to "Pop",
+                    "Electronic / EDM (Клубная)" to "EDM",
+                    "Hip-Hop (Хип-хоп / Рэп)" to "Hip-Hop",
+                    "Jazz (Джаз)" to "Jazz",
+                    "Classical (Классика)" to "Classical",
+                    "Clear Vocal / De-Esser" to "Vocal",
+                    "Car Audio Punch (Для авто)" to "Car"
+                )
+            }
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                itemsIndexed(quickPresets) { _, (presetFullName, shortLabel) ->
+                    val isSelected = activePreset.equals(presetFullName, ignoreCase = true)
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isSelected) ColorTurquoise else Color(0x18FFFFFF),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isSelected) ColorTurquoise else Color(0x2AFFFFFF)
+                        ),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(enabled = isEqEnabled) { onSelectPreset(presetFullName) }
+                    ) {
+                        Text(
+                            text = shortLabel,
+                            color = if (isSelected) Color(0xFF041418) else Color.White,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0x2238BDF8),
+                        border = BorderStroke(1.dp, Color(0x6638BDF8)),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { isPresetModalOpen = true }
+                    ) {
+                        Text(
+                            text = "Все (${EqualizerManager.PRESETS.size}) ▾",
+                            color = Color(0xFFBAE6FD),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
+
             // MAIN EQUALIZER INTERFACE: PREAMP + SLIDERS / PARAMETRIC CARDS / DSP
             Box(
                 modifier = Modifier

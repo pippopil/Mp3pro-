@@ -83,6 +83,8 @@ data class PlayerUiState(
     val isShuffle: Boolean = false,
     val repeatMode: RepeatMode = RepeatMode.ALL,
     val sleepTimerMinutesLeft: Int? = null,
+    val sleepTimerSecondsLeft: Int? = null,
+    val sleepTimerEndOfTrack: Boolean = false,
     val searchQuery: String = "",
     val activeTab: Int = 0, // 0 = ПЕСНИ, 1 = ПАПКИ, 2 = ПЛЕЙЛИСТЫ, 3 = НАСТРОЙКИ
     val selectedFolder: String? = null,
@@ -93,6 +95,13 @@ data class PlayerUiState(
     val songToAddToPlaylist: Song? = null,
     val pendingSongForNewPlaylist: Song? = null,
     val isFullPlayerOpen: Boolean = false,
+    val isQueueDrawerOpen: Boolean = false,
+    val isLyricsViewOpen: Boolean = false,
+    val lyricsLines: List<com.tohsoft.music.util.LyricLine> = emptyList(),
+    val isLyricsSynced: Boolean = false,
+    val lyricsSourceLabel: String = "",
+    val isLoadingLyrics: Boolean = false,
+    val lyricsRawText: String = "",
     val currentTheme: String = "cosmic",
     val isSongMenuOpen: Boolean = false,
     val selectedSongForMenu: Song? = null,
@@ -402,8 +411,12 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     private var progressJob: Job? = null
     private var sleepTimerJob: Job? = null
+    private var lyricsLoadJob: Job? = null
+    private var loadedLyricsSongId: Long? = null
+    private val lyricsRepository = com.tohsoft.music.data.repository.LyricsRepository(application)
     private var queueSaveJob: Job? = null
     private var originalExoVolume: Float = 1.0f
+    private var isSleepTimerFading: Boolean = false
     private var lastBoundSessionId: Int = 0
     @Volatile private var isAppInForeground: Boolean = true
     private var pendingResumePositionMs: Long = 0L
@@ -1034,6 +1047,24 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     }
                 }
                 if (playbackState == Player.STATE_ENDED) {
+                    if (_uiState.value.sleepTimerEndOfTrack) {
+                        sleepTimerJob?.cancel()
+                        sleepTimerJob = null
+                        isSleepTimerFading = false
+                        exoPlayer.pause()
+                        exoPlayer.volume = originalExoVolume
+                        _uiState.update {
+                            it.copy(
+                                isPlaying = false,
+                                sleepTimerEndOfTrack = false,
+                                sleepTimerSecondsLeft = null,
+                                sleepTimerMinutesLeft = null,
+                                statusToastMessage = "⏱ Таймер сна: воспроизведение остановлено в конце трека"
+                            )
+                        }
+                        persistPlaybackSnapshotNow()
+                        return
+                    }
                     if (_uiState.value.repeatMode == RepeatMode.ONE) {
                         exoPlayer.seekTo(0)
                         exoPlayer.play()
@@ -1161,6 +1192,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 val intervalMs = when {
                     !isAppInForeground -> 5000L
+                    _uiState.value.isFullPlayerOpen && _uiState.value.isLyricsViewOpen && _uiState.value.isLyricsSynced -> 250L
                     _uiState.value.isFullPlayerOpen -> 1000L
                     else -> 2500L
                 }
@@ -1792,6 +1824,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     durationMs = updatedSong.durationMs
                 )
             }
+            onTrackChangedForLyrics(updatedSong)
 
             // Обновляем счётчик прослушиваний в SQLite асинхронно на IO (не блокируем старт трека на Main Thread)
             viewModelScope.launch(Dispatchers.IO) {
@@ -1829,14 +1862,35 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             exoPlayer.pause()
             persistPlaybackSnapshotNow()
         } else {
-            val current = _uiState.value.currentSong
-            if (exoPlayer.playbackState == Player.STATE_IDLE && current != null) {
-                val resumePos = pendingResumePositionMs.takeIf { it > 0L } ?: _uiState.value.currentPositionMs
+            val state = _uiState.value
+            val current = state.currentSong
+            if (current == null) {
+                val firstTrack = state.playbackQueue.firstOrNull()
+                    ?: state.filteredSongs.firstOrNull()
+                    ?: state.songs.firstOrNull()
+                if (firstTrack != null) {
+                    playSong(firstTrack, isAutoNavigation = false)
+                } else {
+                    _uiState.update {
+                        it.copy(statusToastMessage = "Нет треков для воспроизведения")
+                    }
+                }
+                return
+            }
+            if (exoPlayer.playbackState == Player.STATE_IDLE) {
+                val resumePos = pendingResumePositionMs.takeIf { it > 0L } ?: state.currentPositionMs
                 playSong(current, isAutoNavigation = true, startPositionMs = resumePos)
+            } else if (exoPlayer.playbackState == Player.STATE_ENDED) {
+                requestNavigatorAwareAudioFocus()
+                isDuckedByNavigator = false
+                exoPlayer.volume = originalExoVolume.coerceIn(0.05f, 1.0f)
+                exoPlayer.seekTo(0L)
+                exoPlayer.play()
+                ensureMediaNotificationStarted()
             } else {
                 requestNavigatorAwareAudioFocus()
                 isDuckedByNavigator = false
-                exoPlayer.volume = 1.0f
+                exoPlayer.volume = originalExoVolume.coerceIn(0.05f, 1.0f)
                 exoPlayer.play()
                 ensureMediaNotificationStarted()
             }
@@ -1915,11 +1969,262 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun openFullPlayer() {
-        _uiState.update { it.copy(isFullPlayerOpen = true) }
+        val state = _uiState.value
+        if (state.currentSong != null) {
+            _uiState.update { it.copy(isFullPlayerOpen = true) }
+        } else {
+            val firstTrack = state.playbackQueue.firstOrNull()
+                ?: state.filteredSongs.firstOrNull()
+                ?: state.songs.firstOrNull()
+            if (firstTrack != null) {
+                playSong(firstTrack, isAutoNavigation = false)
+                _uiState.update { it.copy(isFullPlayerOpen = true) }
+            }
+        }
     }
 
     fun closeFullPlayer() {
         _uiState.update { it.copy(isFullPlayerOpen = false) }
+    }
+
+    fun openQueueDrawer() {
+        val state = _uiState.value
+        val effectiveQueue = state.playbackQueue.ifEmpty {
+            state.filteredSongs.ifEmpty { state.songs }
+        }
+        _uiState.update {
+            it.copy(
+                playbackQueue = effectiveQueue,
+                isQueueDrawerOpen = true
+            )
+        }
+    }
+
+    fun closeQueueDrawer() {
+        _uiState.update { it.copy(isQueueDrawerOpen = false) }
+    }
+
+    fun toggleLyricsView() {
+        val nextOpen = !_uiState.value.isLyricsViewOpen
+        setLyricsViewOpen(nextOpen)
+    }
+
+    fun setLyricsViewOpen(isOpen: Boolean) {
+        _uiState.update { it.copy(isLyricsViewOpen = isOpen) }
+        val song = _uiState.value.currentSong ?: return
+        if (isOpen && loadedLyricsSongId != song.id) {
+            loadLyricsForSong(song, forceOnlineRefresh = false)
+        }
+    }
+
+    fun refreshLyricsOnline() {
+        val song = _uiState.value.currentSong ?: return
+        loadLyricsForSong(song, forceOnlineRefresh = true)
+    }
+
+    fun saveCustomLyrics(rawText: String) {
+        val song = _uiState.value.currentSong ?: return
+        lyricsLoadJob?.cancel()
+        lyricsLoadJob = viewModelScope.launch {
+            val result = lyricsRepository.saveCustomLyrics(song.id, rawText)
+            loadedLyricsSongId = song.id
+            _uiState.update {
+                it.copy(
+                    lyricsLines = result.parsed.lines,
+                    isLyricsSynced = result.parsed.isSynced,
+                    lyricsSourceLabel = result.parsed.sourceLabel,
+                    lyricsRawText = result.rawText,
+                    isLoadingLyrics = false,
+                    statusToastMessage = if (result.parsed.lines.isNotEmpty()) {
+                        if (result.parsed.isSynced) "✓ Синхронный текст (LRC) сохранён" else "✓ Текст песни сохранён"
+                    } else {
+                        "Текст песни очищен"
+                    }
+                )
+            }
+        }
+    }
+
+    private fun onTrackChangedForLyrics(song: Song) {
+        if (loadedLyricsSongId == song.id) return
+        lyricsLoadJob?.cancel()
+        loadedLyricsSongId = null
+        _uiState.update {
+            it.copy(
+                lyricsLines = emptyList(),
+                isLyricsSynced = false,
+                lyricsSourceLabel = "",
+                lyricsRawText = "",
+                isLoadingLyrics = false
+            )
+        }
+        if (_uiState.value.isLyricsViewOpen) {
+            loadLyricsForSong(song, forceOnlineRefresh = false)
+        }
+    }
+
+    private fun loadLyricsForSong(song: Song, forceOnlineRefresh: Boolean) {
+        lyricsLoadJob?.cancel()
+        _uiState.update { it.copy(isLoadingLyrics = true) }
+        lyricsLoadJob = viewModelScope.launch {
+            val result = lyricsRepository.loadLyrics(song, forceOnlineRefresh = forceOnlineRefresh)
+            if (_uiState.value.currentSong?.id != song.id) return@launch
+            loadedLyricsSongId = song.id
+            _uiState.update {
+                it.copy(
+                    lyricsLines = result.parsed.lines,
+                    isLyricsSynced = result.parsed.isSynced,
+                    lyricsSourceLabel = result.parsed.sourceLabel,
+                    lyricsRawText = result.rawText,
+                    isLoadingLyrics = false,
+                    statusToastMessage = if (forceOnlineRefresh && result.parsed.lines.isEmpty()) {
+                        "Синхронный текст не найден онлайн — можно вставить LRC вручную"
+                    } else {
+                        it.statusToastMessage
+                    }
+                )
+            }
+        }
+    }
+
+    fun playFromQueue(index: Int) {
+        val state = _uiState.value
+        val queue = state.playbackQueue
+        if (index !in queue.indices) return
+        playSong(
+            song = queue[index],
+            explicitQueue = queue,
+            queueTitle = state.playbackQueueTitle,
+            isAutoNavigation = false
+        )
+    }
+
+    fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        val state = _uiState.value
+        val updated = com.tohsoft.music.util.PlaybackQueueUtils.moveItem(
+            list = state.playbackQueue,
+            fromIndex = fromIndex,
+            toIndex = toIndex
+        )
+        if (updated === state.playbackQueue) return
+        _uiState.update { it.copy(playbackQueue = updated) }
+        persistPlaybackSnapshotNow()
+    }
+
+    fun removeQueueItem(index: Int) {
+        val state = _uiState.value
+        val queue = state.playbackQueue
+        if (index !in queue.indices) return
+        val removedSong = queue[index]
+        val wasCurrent = state.currentSong?.id == removedSong.id
+        val wasPlaying = exoPlayer.isPlaying || state.isPlaying
+        val updatedQueue = com.tohsoft.music.util.PlaybackQueueUtils.removeAt(queue, index)
+
+        if (!wasCurrent) {
+            _uiState.update {
+                it.copy(
+                    playbackQueue = updatedQueue,
+                    statusToastMessage = "Удалено из очереди: ${removedSong.title}"
+                )
+            }
+            persistPlaybackSnapshotNow()
+            return
+        }
+
+        val replacement = com.tohsoft.music.util.PlaybackQueueUtils.nextSongAfterRemoval(
+            queueBefore = queue,
+            removedIndex = index,
+            currentSongId = state.currentSong?.id
+        )
+        if (replacement == null) {
+            exoPlayer.pause()
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
+            _uiState.update {
+                it.copy(
+                    playbackQueue = emptyList(),
+                    currentSong = null,
+                    isPlaying = false,
+                    currentPositionMs = 0L,
+                    durationMs = 0L,
+                    isFullPlayerOpen = false,
+                    statusToastMessage = "Очередь очищена"
+                )
+            }
+            persistPlaybackSnapshotNow()
+        } else if (wasPlaying) {
+            playSong(
+                song = replacement,
+                explicitQueue = updatedQueue,
+                queueTitle = state.playbackQueueTitle,
+                isAutoNavigation = true
+            )
+        } else {
+            exoPlayer.pause()
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
+            _uiState.update {
+                it.copy(
+                    playbackQueue = updatedQueue,
+                    currentSong = replacement,
+                    isPlaying = false,
+                    currentPositionMs = 0L,
+                    durationMs = replacement.durationMs,
+                    statusToastMessage = "Удалено из очереди: ${removedSong.title}"
+                )
+            }
+            persistPlaybackSnapshotNow()
+        }
+    }
+
+    fun clearUpcomingQueue() {
+        val state = _uiState.value
+        if (state.playbackQueue.isEmpty()) return
+        val kept = com.tohsoft.music.util.PlaybackQueueUtils.clearExceptCurrent(
+            queue = state.playbackQueue,
+            currentSongId = state.currentSong?.id
+        )
+        _uiState.update {
+            it.copy(
+                playbackQueue = kept,
+                statusToastMessage = if (kept.isNotEmpty()) {
+                    "Очередь очищена (оставлен текущий трек)"
+                } else {
+                    "Очередь очищена"
+                }
+            )
+        }
+        persistPlaybackSnapshotNow()
+    }
+
+    fun saveQueueAsPlaylist(name: String, icon: String = "🎶", colorHex: String = "#00C996") {
+        val state = _uiState.value
+        val queue = state.playbackQueue.ifEmpty { state.filteredSongs }
+        val songIds = queue.map { it.id }.distinct()
+        if (songIds.isEmpty()) {
+            _uiState.update { it.copy(statusToastMessage = "Очередь пуста — нечего сохранять") }
+            return
+        }
+        val trimmed = name.trim().ifBlank {
+            com.tohsoft.music.util.PlaybackQueueUtils.suggestPlaylistName(state.playbackQueueTitle)
+        }
+        val newPl = com.tohsoft.music.data.model.UserPlaylist(
+            name = trimmed,
+            icon = icon,
+            colorHex = colorHex,
+            songIds = songIds
+        )
+        val updated = listOf(newPl) + state.userPlaylists
+        repository.saveUserPlaylists(updated)
+        MediaNotificationService.syncLibraryCatalog(state.songs, updated, state.streamingAccounts)
+        _uiState.update {
+            it.copy(
+                userPlaylists = updated,
+                playbackQueueTitle = trimmed,
+                statusToastMessage = "✓ Плейлист «$trimmed» сохранён (${songIds.size} треков)"
+            )
+        }
+        persistPlaybackSnapshotNow()
     }
 
     fun openSongMenu(song: Song) {
@@ -1935,38 +2240,119 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun startSleepTimer(seconds: Int) {
+        val safeSeconds = seconds.coerceIn(1, com.tohsoft.music.util.SleepTimerUtils.MAX_TIMER_SECONDS)
         sleepTimerJob?.cancel()
-        originalExoVolume = exoPlayer.volume
-        val initialMins = Math.max(1, Math.ceil(seconds / 60.0).toInt())
-        _uiState.update { it.copy(sleepTimerMinutesLeft = initialMins, isSleepTimerDialogOpen = false) }
+        sleepTimerJob = null
+
+        if (isSleepTimerFading) {
+            exoPlayer.volume = originalExoVolume
+            isSleepTimerFading = false
+        } else {
+            originalExoVolume = com.tohsoft.music.util.SleepTimerUtils.safeBaseVolume(
+                currentPlayerVolume = exoPlayer.volume,
+                previousBaseVolume = originalExoVolume
+            )
+        }
+
+        val initialMins = com.tohsoft.music.util.SleepTimerUtils.toDisplayMinutes(safeSeconds)
+        val formatted = com.tohsoft.music.util.SleepTimerUtils.formatRemaining(safeSeconds)
+        _uiState.update {
+            it.copy(
+                sleepTimerMinutesLeft = initialMins,
+                sleepTimerSecondsLeft = safeSeconds,
+                sleepTimerEndOfTrack = false,
+                isSleepTimerDialogOpen = false,
+                statusToastMessage = "⏱ Таймер сна: $formatted"
+            )
+        }
 
         sleepTimerJob = viewModelScope.launch {
-            var remaining = seconds
+            var remaining = safeSeconds
             while (remaining > 0 && isActive) {
-                delay(1000)
+                delay(1000L)
                 remaining--
-                val minsLeft = Math.max(0, Math.ceil(remaining / 60.0).toInt())
-                _uiState.update { it.copy(sleepTimerMinutesLeft = minsLeft) }
+                val minsLeft = com.tohsoft.music.util.SleepTimerUtils.toDisplayMinutes(remaining)
+                _uiState.update {
+                    it.copy(
+                        sleepTimerMinutesLeft = if (remaining > 0) minsLeft else 0,
+                        sleepTimerSecondsLeft = remaining
+                    )
+                }
 
                 // Плавное снижение громкости трека за последние 5 секунд (Crossfade 5 сек)
-                if (remaining in 1..5) {
-                    val fadeRatio = remaining / 5.0f
-                    exoPlayer.volume = (originalExoVolume * fadeRatio).coerceIn(0f, 1f)
+                if (remaining in 1..com.tohsoft.music.util.SleepTimerUtils.FADE_OUT_DURATION_SECONDS) {
+                    isSleepTimerFading = true
+                    exoPlayer.volume = com.tohsoft.music.util.SleepTimerUtils.computeFadeVolume(
+                        originalVolume = originalExoVolume,
+                        remainingSeconds = remaining
+                    )
                 }
             }
 
-            exoPlayer.pause()
-            delay(150)
-            exoPlayer.volume = originalExoVolume
-            _uiState.update { it.copy(sleepTimerMinutesLeft = null) }
+            if (isActive) {
+                exoPlayer.pause()
+                delay(150L)
+                isSleepTimerFading = false
+                exoPlayer.volume = originalExoVolume
+                _uiState.update {
+                    it.copy(
+                        isPlaying = false,
+                        sleepTimerMinutesLeft = null,
+                        sleepTimerSecondsLeft = null,
+                        sleepTimerEndOfTrack = false,
+                        statusToastMessage = "⏱ Таймер сна: воспроизведение остановлено"
+                    )
+                }
+                persistPlaybackSnapshotNow()
+            }
         }
+    }
+
+    fun startSleepTimerEndOfTrack() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        if (isSleepTimerFading) {
+            exoPlayer.volume = originalExoVolume
+            isSleepTimerFading = false
+        } else {
+            originalExoVolume = com.tohsoft.music.util.SleepTimerUtils.safeBaseVolume(
+                currentPlayerVolume = exoPlayer.volume,
+                previousBaseVolume = originalExoVolume
+            )
+        }
+        _uiState.update {
+            it.copy(
+                sleepTimerMinutesLeft = null,
+                sleepTimerSecondsLeft = null,
+                sleepTimerEndOfTrack = true,
+                isSleepTimerDialogOpen = false,
+                statusToastMessage = "⏱ Таймер сна: остановка в конце текущего трека"
+            )
+        }
+    }
+
+    fun extendSleepTimerByMinutes(extraMinutes: Int = 5) {
+        val extendedSeconds = com.tohsoft.music.util.SleepTimerUtils.computeExtendedSeconds(
+            currentRemainingSeconds = _uiState.value.sleepTimerSecondsLeft,
+            extraMinutes = extraMinutes
+        )
+        startSleepTimer(extendedSeconds)
     }
 
     fun cancelSleepTimer() {
         sleepTimerJob?.cancel()
         sleepTimerJob = null
+        isSleepTimerFading = false
         exoPlayer.volume = originalExoVolume
-        _uiState.update { it.copy(sleepTimerMinutesLeft = null, isSleepTimerDialogOpen = false) }
+        _uiState.update {
+            it.copy(
+                sleepTimerMinutesLeft = null,
+                sleepTimerSecondsLeft = null,
+                sleepTimerEndOfTrack = false,
+                isSleepTimerDialogOpen = false,
+                statusToastMessage = "⏱ Таймер сна отключён"
+            )
+        }
     }
 
     fun openHideTabsDialog(isOpen: Boolean) {
@@ -2138,6 +2524,8 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             st.isBluetoothDialogOpen -> { openBluetoothDialog(false); true }
             st.availableUpdate != null && !st.isDownloadingUpdate -> { dismissUpdateDialog(); true }
             st.isEqualizerOpen -> { closeEqualizer(); true }
+            st.isQueueDrawerOpen -> { closeQueueDrawer(); true }
+            st.isFullPlayerOpen && st.isLyricsViewOpen -> { setLyricsViewOpen(false); true }
             st.isFullPlayerOpen -> { closeFullPlayer(); true }
             st.activeTab == 1 && st.selectedFolder != null -> { selectFolder(null); true }
             st.activeTab == 2 && st.selectedPlaylistId != null -> { selectPlaylist(null); true }
@@ -3928,6 +4316,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         unbindAudioSession()
         progressJob?.cancel()
         sleepTimerJob?.cancel()
+        lyricsLoadJob?.cancel()
         equalizerManager?.release()
         exoPlayer.release()
         super.onCleared()

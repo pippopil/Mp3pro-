@@ -81,11 +81,23 @@ fun MainPlayerScreen(
     onPlayPlaylist: (String) -> Unit = {},
     onOpenFullPlayer: () -> Unit,
     onCloseFullPlayer: () -> Unit,
+    onOpenQueueDrawer: () -> Unit = {},
+    onCloseQueueDrawer: () -> Unit = {},
+    onPlayFromQueue: (Int) -> Unit = {},
+    onMoveQueueItem: (Int, Int) -> Unit = { _, _ -> },
+    onRemoveQueueItem: (Int) -> Unit = {},
+    onClearUpcomingQueue: () -> Unit = {},
+    onSaveQueueAsPlaylist: (String, String, String) -> Unit = { _, _, _ -> },
+    onToggleLyricsView: () -> Unit = {},
+    onRefreshLyricsOnline: () -> Unit = {},
+    onSaveCustomLyrics: (String) -> Unit = {},
     onSongMenuClick: (Song) -> Unit,
     onCloseSongMenu: () -> Unit,
     onSleepTimerClick: () -> Unit,
     onCloseSleepTimer: () -> Unit,
     onStartSleepTimer: (Int) -> Unit = {},
+    onStartSleepTimerEndOfTrack: () -> Unit = {},
+    onExtendSleepTimer: (Int) -> Unit = {},
     onCancelSleepTimer: () -> Unit = {},
     onHideTabsClick: () -> Unit,
     onCloseHideTabs: () -> Unit,
@@ -212,16 +224,38 @@ fun MainPlayerScreen(
                 )
             },
             bottomBar = {
-                uiState.currentSong?.let { song ->
-                    BottomMiniPlayerBar(
-                        song = song,
-                        isPlaying = uiState.isPlaying,
-                        onBarClick = onOpenFullPlayer,
-                        onTogglePlayPause = onTogglePlayPause,
-                        onNext = onNext,
-                        onPrev = onPrev
-                    )
+                val activeSong = uiState.currentSong
+                val effectiveDurationMs = when {
+                    uiState.durationMs > 0L -> uiState.durationMs
+                    activeSong != null && activeSong.durationMs > 0L -> activeSong.durationMs
+                    else -> 0L
                 }
+                val hasTracks = uiState.playbackQueue.isNotEmpty() ||
+                    uiState.filteredSongs.isNotEmpty() ||
+                    uiState.songs.isNotEmpty()
+                BottomMiniPlayerBar(
+                    song = activeSong,
+                    isPlaying = uiState.isPlaying,
+                    currentPositionMs = uiState.currentPositionMs,
+                    durationMs = effectiveDurationMs,
+                    hasTracksAvailable = hasTracks,
+                    sleepTimerBadge = com.tohsoft.music.util.SleepTimerUtils.formatCompactBadge(
+                        secondsLeft = uiState.sleepTimerSecondsLeft,
+                        endOfTrack = uiState.sleepTimerEndOfTrack
+                    ),
+                    onSleepTimerClick = onSleepTimerClick,
+                    onOpenQueueClick = onOpenQueueDrawer,
+                    onBarClick = {
+                        if (activeSong != null || hasTracks) {
+                            onOpenFullPlayer()
+                        } else {
+                            onTabSelected(0)
+                        }
+                    },
+                    onTogglePlayPause = onTogglePlayPause,
+                    onNext = onNext,
+                    onPrev = onPrev
+                )
             }
         ) { padding ->
             Box(Modifier.fillMaxSize().padding(padding)) {
@@ -347,6 +381,14 @@ fun MainPlayerScreen(
                     isYandexStationOutputActive = uiState.isYandexStationOutputActive,
                     playbackQueueTitle = uiState.playbackQueueTitle,
                     playbackQueueSize = uiState.playbackQueue.size,
+                    sleepTimerSecondsLeft = uiState.sleepTimerSecondsLeft,
+                    sleepTimerEndOfTrack = uiState.sleepTimerEndOfTrack,
+                    isLyricsViewOpen = uiState.isLyricsViewOpen,
+                    lyricsLines = uiState.lyricsLines,
+                    isLyricsSynced = uiState.isLyricsSynced,
+                    lyricsSourceLabel = uiState.lyricsSourceLabel,
+                    isLoadingLyrics = uiState.isLoadingLyrics,
+                    lyricsRawText = uiState.lyricsRawText,
                     onClose = onCloseFullPlayer,
                     onGoHome = onNavigateHome,
                     onOpenBluetoothDialog = onOpenBluetoothDialog,
@@ -361,12 +403,36 @@ fun MainPlayerScreen(
                     onBassBoostChange = onBassBoostChange,
                     onSearchCover = onSearchCover,
                     onSleepTimerClick = onSleepTimerClick,
+                    onOpenQueueClick = onOpenQueueDrawer,
+                    onToggleLyricsView = onToggleLyricsView,
+                    onRefreshLyricsOnline = onRefreshLyricsOnline,
+                    onSaveCustomLyrics = onSaveCustomLyrics,
                     onOpenEqualizer = onOpenEqualizer,
                     onMenuClick = { onSongMenuClick(song) },
                     onRequestOverlayPermission = onRequestOverlayPermission,
                     onPromptDeleteSong = onPromptDeleteSong
                 )
             }
+        }
+
+        // Full Playback Queue Drawer Overlay (accessible from Mini Player & Full Player)
+        AnimatedVisibility(
+            visible = uiState.isQueueDrawerOpen,
+            enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { it }) + fadeOut()
+        ) {
+            com.tohsoft.music.ui.components.PlaybackQueueDrawer(
+                queue = uiState.playbackQueue,
+                queueTitle = uiState.playbackQueueTitle,
+                currentSong = uiState.currentSong,
+                isPlaying = uiState.isPlaying,
+                onDismiss = onCloseQueueDrawer,
+                onPlayAtIndex = onPlayFromQueue,
+                onMoveItem = onMoveQueueItem,
+                onRemoveItem = onRemoveQueueItem,
+                onClearUpcoming = onClearUpcomingQueue,
+                onSaveAsPlaylist = onSaveQueueAsPlaylist
+            )
         }
 
         // Wide-Band Equalizer Screen Overlay
@@ -473,10 +539,20 @@ fun MainPlayerScreen(
         // Sleep Timer Dialog
         if (uiState.isSleepTimerDialogOpen) {
             SleepTimerModal(
+                sleepTimerSecondsLeft = uiState.sleepTimerSecondsLeft,
+                sleepTimerEndOfTrack = uiState.sleepTimerEndOfTrack,
                 onDismiss = onCloseSleepTimer,
                 onSetTimer = { seconds ->
                     onStartSleepTimer(seconds)
-                    onCloseSleepTimer()
+                },
+                onSetEndOfTrack = {
+                    onStartSleepTimerEndOfTrack()
+                },
+                onExtendTimer = { extraMinutes ->
+                    onExtendSleepTimer(extraMinutes)
+                },
+                onCancelTimer = {
+                    onCancelSleepTimer()
                 }
             )
         }
@@ -1510,92 +1586,229 @@ fun SongListItem(
 }
 
 // ------------------------------------------------------------------------------------------------
-// BOTTOM DOCKED MINI PLAYER BAR
+// PERSISTENT BOTTOM DOCKED MINI PLAYER BAR
 // ------------------------------------------------------------------------------------------------
 @Composable
 fun BottomMiniPlayerBar(
-    song: Song,
+    song: Song?,
     isPlaying: Boolean,
+    currentPositionMs: Long = 0L,
+    durationMs: Long = 0L,
+    hasTracksAvailable: Boolean = true,
+    sleepTimerBadge: String? = null,
+    onSleepTimerClick: () -> Unit = {},
+    onOpenQueueClick: () -> Unit = {},
     onBarClick: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onNext: () -> Unit,
     onPrev: () -> Unit
 ) {
+    val progressFraction = if (song != null && durationMs > 0L) {
+        (currentPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val controlsEnabled = song != null || hasTracksAvailable
+
     Surface(
         color = Color(0xFF0C142B),
-        tonalElevation = 8.dp,
+        tonalElevation = 10.dp,
+        shadowElevation = 12.dp,
         modifier = Modifier
             .fillMaxWidth()
+            .navigationBarsPadding()
             .clickable(onClick = onBarClick)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Live playback progress hairline along top edge of persistent mini player
             Box(
                 modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(ColorTurquoiseDark),
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .height(2.5.dp)
+                    .background(Color(0x22FFFFFF))
             ) {
-                val imageSource = song.coverUrl ?: song.albumArtUri
-                if (imageSource != null) {
-                    AsyncImage(
-                        model = imageSource,
-                        contentDescription = null,
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop
+                if (progressFraction > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(progressFraction)
+                            .fillMaxHeight()
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(ColorTurquoise, Color(0xFF38BDF8))
+                                )
+                            )
                     )
-                } else {
-                    Text("♫", color = Color.White, fontSize = 20.sp)
                 }
             }
 
-            Spacer(Modifier.width(12.dp))
-
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = song.title,
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = song.artist,
-                    color = ColorTextMuted,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            IconButton(onClick = onPrev, modifier = Modifier.size(36.dp)) {
-                Text("⏮", color = ColorTurquoise, fontSize = 16.sp)
-            }
-
-            Box(
+            Row(
                 modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(ColorTurquoise)
-                    .clickable(onClick = onTogglePlayPause),
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = if (isPlaying) "⏸" else "▶",
-                    color = Color(0xFF070B18),
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
+                // Cover art preview
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            Brush.linearGradient(
+                                listOf(Color(0xFF132A4A), Color(0xFF0A4D46))
+                            )
+                        )
+                        .border(
+                            width = if (isPlaying) 1.5.dp else 0.75.dp,
+                            color = if (isPlaying) ColorTurquoise else Color(0x33FFFFFF),
+                            shape = RoundedCornerShape(10.dp)
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val imageSource = song?.coverUrl ?: song?.albumArtUri
+                    if (imageSource != null) {
+                        AsyncImage(
+                            model = imageSource,
+                            contentDescription = song?.title ?: "Обложка трека",
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop
+                        )
+                    } else {
+                        Text(
+                            text = if (isPlaying) "♪" else "♫",
+                            color = if (song != null) ColorTurquoise else ColorTextMuted,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
 
-            IconButton(onClick = onNext, modifier = Modifier.size(36.dp)) {
-                Text("⏭", color = ColorTurquoise, fontSize = 16.sp)
+                Spacer(Modifier.width(12.dp))
+
+                // Track title, artist, and optional live sleep timer badge
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = song?.title ?: "Ничего не играет",
+                        color = if (song != null) Color.White else Color(0xFFCBD5E1),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = song?.artist ?: if (hasTracksAvailable) {
+                                "Нажмите ▶ для воспроизведения"
+                            } else {
+                                "Выберите трек в библиотеке"
+                            },
+                            color = ColorTextMuted,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (!sleepTimerBadge.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = Color(0x2800C996),
+                                border = BorderStroke(0.5.dp, ColorTurquoise),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { onSleepTimerClick() }
+                            ) {
+                                Text(
+                                    text = "⏱ $sleepTimerBadge",
+                                    color = ColorTurquoise,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.width(8.dp))
+
+                // Quick playback controls
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0x16FFFFFF),
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = controlsEnabled, onClick = onPrev)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "⏮",
+                                color = if (controlsEnabled) ColorTurquoise else Color(0x558EA0BE),
+                                fontSize = 15.sp
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(if (controlsEnabled) ColorTurquoise else Color(0x3300C996))
+                            .clickable(enabled = controlsEnabled, onClick = onTogglePlayPause),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (isPlaying) "⏸" else "▶",
+                            color = if (controlsEnabled) Color(0xFF070B18) else Color(0x88FFFFFF),
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0x16FFFFFF),
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = controlsEnabled, onClick = onNext)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "⏭",
+                                color = if (controlsEnabled) ColorTurquoise else Color(0x558EA0BE),
+                                fontSize = 15.sp
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0x16FFFFFF),
+                        border = BorderStroke(0.5.dp, Color(0x3338BDF8)),
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onOpenQueueClick)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "☰",
+                                color = Color(0xFFBAE6FD),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -1622,6 +1835,14 @@ fun FullPlayerScreen(
     isYandexStationOutputActive: Boolean = false,
     playbackQueueTitle: String = "Все треки",
     playbackQueueSize: Int = 0,
+    sleepTimerSecondsLeft: Int? = null,
+    sleepTimerEndOfTrack: Boolean = false,
+    isLyricsViewOpen: Boolean = false,
+    lyricsLines: List<com.tohsoft.music.util.LyricLine> = emptyList(),
+    isLyricsSynced: Boolean = false,
+    lyricsSourceLabel: String = "",
+    isLoadingLyrics: Boolean = false,
+    lyricsRawText: String = "",
     onClose: () -> Unit,
     onGoHome: () -> Unit = {},
     onOpenBluetoothDialog: () -> Unit = {},
@@ -1636,6 +1857,10 @@ fun FullPlayerScreen(
     onBassBoostChange: (Int) -> Unit = {},
     onSearchCover: () -> Unit,
     onSleepTimerClick: () -> Unit,
+    onOpenQueueClick: () -> Unit = {},
+    onToggleLyricsView: () -> Unit = {},
+    onRefreshLyricsOnline: () -> Unit = {},
+    onSaveCustomLyrics: (String) -> Unit = {},
     onOpenEqualizer: () -> Unit,
     onMenuClick: () -> Unit,
     onRequestOverlayPermission: () -> Unit = {},
@@ -1709,13 +1934,17 @@ fun FullPlayerScreen(
                     .padding(horizontal = 6.dp)
             ) {
                 Text(
-                    text = if (playbackQueueSize > 0) "$playbackQueueTitle • $playbackQueueSize" else "СЕЙЧАС ИГРАЕТ",
+                    text = if (playbackQueueSize > 0) "☰ $playbackQueueTitle • $playbackQueueSize" else "☰ СЕЙЧАС ИГРАЕТ",
                     color = ColorTurquoise,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 0.6.sp,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { onOpenQueueClick() }
+                        .padding(horizontal = 6.dp, vertical = 1.dp)
                 )
                 Surface(
                     shape = RoundedCornerShape(8.dp),
@@ -1765,22 +1994,27 @@ fun FullPlayerScreen(
             }
         }
 
-        // Cover Style Switcher Chips Row
+        // Cover Style Switcher Chips Row + Synchronized Lyrics Toggle
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
                 .padding(vertical = 2.dp),
-            horizontalArrangement = Arrangement.Center
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
         ) {
             CoverStyle.values().forEach { style ->
-                val isSelected = (style == coverStyle)
+                val isSelected = !isLyricsViewOpen && (style == coverStyle)
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = if (isSelected) ColorTurquoise else Color(0x22FFFFFF),
                     border = BorderStroke(1.dp, if (isSelected) ColorTurquoise else Color(0x33FFFFFF)),
                     modifier = Modifier
                         .padding(horizontal = 3.dp)
-                        .clickable { onSetCoverStyle(style) }
+                        .clickable {
+                            if (isLyricsViewOpen) onToggleLyricsView()
+                            onSetCoverStyle(style)
+                        }
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -1797,23 +2031,67 @@ fun FullPlayerScreen(
                     }
                 }
             }
+            // Synchronized Lyrics View toggle chip
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = if (isLyricsViewOpen) ColorTurquoise else Color(0x2238BDF8),
+                border = BorderStroke(
+                    1.dp,
+                    if (isLyricsViewOpen) ColorTurquoise else Color(0x6638BDF8)
+                ),
+                modifier = Modifier
+                    .padding(horizontal = 3.dp)
+                    .clickable { onToggleLyricsView() }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("🎤", fontSize = 11.sp)
+                    Spacer(Modifier.width(3.dp))
+                    Text(
+                        text = "Текст",
+                        color = if (isLyricsViewOpen) Color(0xFF040711) else Color(0xFFBAE6FD),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp
+                    )
+                }
+            }
         }
 
-        // CENTER: INTERACTIVE COVER VIEW (Vinyl spin / 3D Glass / Neon / Poster) + Subwoofer Bass Boost
+        // CENTER: SYNCHRONIZED SCROLLING LYRICS OR INTERACTIVE COVER VIEW
         Box(
             modifier = Modifier
-                .weight(1f, fill = false)
-                .padding(vertical = 2.dp),
+                .weight(1f, fill = isLyricsViewOpen)
+                .fillMaxWidth()
+                .padding(vertical = if (isLyricsViewOpen) 4.dp else 2.dp),
             contentAlignment = Alignment.Center
         ) {
-            PlayerCoverView(
-                coverModel = song.coverUrl ?: song.albumArtUri,
-                isPlaying = isPlaying,
-                style = coverStyle,
-                bassBoostGain = bassBoostGain,
-                audioSessionId = audioSessionId,
-                onBassBoostChange = onBassBoostChange
-            )
+            if (isLyricsViewOpen) {
+                com.tohsoft.music.ui.components.SyncedLyricsView(
+                    songTitle = song.title,
+                    songArtist = song.artist,
+                    lines = lyricsLines,
+                    isSynced = isLyricsSynced,
+                    sourceLabel = lyricsSourceLabel,
+                    isLoading = isLoadingLyrics,
+                    rawText = lyricsRawText,
+                    currentPositionMs = currentPositionMs,
+                    onSeekTo = onSeekTo,
+                    onRefreshOnline = onRefreshLyricsOnline,
+                    onSaveCustomLyrics = onSaveCustomLyrics,
+                    onCloseLyrics = onToggleLyricsView
+                )
+            } else {
+                PlayerCoverView(
+                    coverModel = song.coverUrl ?: song.albumArtUri,
+                    isPlaying = isPlaying,
+                    style = coverStyle,
+                    bassBoostGain = bassBoostGain,
+                    audioSessionId = audioSessionId,
+                    onBassBoostChange = onBassBoostChange
+                )
+            }
         }
 
         // Центрированный бейдж DOLBY ATMOS & Hi-Res
@@ -2039,12 +2317,29 @@ fun FullPlayerScreen(
                 Text("🎛️", fontSize = 14.sp)
                 Text("EQ", color = ColorTurquoise, fontSize = 9.sp, fontWeight = FontWeight.Bold)
             }
+            val sleepTimerBadge = com.tohsoft.music.util.SleepTimerUtils.formatCompactBadge(
+                secondsLeft = sleepTimerSecondsLeft,
+                endOfTrack = sleepTimerEndOfTrack
+            )
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.clickable { onSleepTimerClick() }
             ) {
                 Text("⏱️", fontSize = 14.sp)
-                Text("Таймер", color = ColorTextMuted, fontSize = 9.sp)
+                Text(
+                    text = sleepTimerBadge ?: "Таймер",
+                    color = if (sleepTimerBadge != null) ColorTurquoise else ColorTextMuted,
+                    fontSize = 9.sp,
+                    fontWeight = if (sleepTimerBadge != null) FontWeight.Bold else FontWeight.Normal,
+                    maxLines = 1
+                )
+            }
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.clickable { onOpenQueueClick() }
+            ) {
+                Text("☰", fontSize = 14.sp, color = Color(0xFFBAE6FD), fontWeight = FontWeight.Bold)
+                Text("Очередь", color = Color(0xFFBAE6FD), fontSize = 9.sp, fontWeight = FontWeight.Bold)
             }
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -2807,7 +3102,16 @@ fun SettingsTabContent(
             onCheckedChange = { onToggleSetting("lockScreenPlayer", it) }
         )
 
-        SettingActionItem(icon = "⏱", title = "Таймер сна", onClick = onSleepTimerClick)
+        val activeSleepBadge = com.tohsoft.music.util.SleepTimerUtils.formatCompactBadge(
+            secondsLeft = uiState.sleepTimerSecondsLeft,
+            endOfTrack = uiState.sleepTimerEndOfTrack
+        )
+        SettingActionItem(
+            icon = "⏱",
+            title = "Таймер сна",
+            badgeText = activeSleepBadge,
+            onClick = onSleepTimerClick
+        )
         SettingActionItem(icon = "📲", title = "SmartShare (Приемник)", onClick = onOpenSmartShare)
         SettingActionItem(icon = "💾", title = "Экспорт настроек и EQ (JSON)", onClick = onExportSettingsBackup)
         SettingActionItem(icon = "📂", title = "Импорт настроек и EQ (JSON)", onClick = onImportSettingsBackup)
@@ -3074,7 +3378,12 @@ fun YandexSyncModal(
 }
 
 @Composable
-fun SettingActionItem(icon: String, title: String, onClick: () -> Unit) {
+fun SettingActionItem(
+    icon: String,
+    title: String,
+    badgeText: String? = null,
+    onClick: () -> Unit
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -3090,6 +3399,22 @@ fun SettingActionItem(icon: String, title: String, onClick: () -> Unit) {
         }
         Spacer(Modifier.width(16.dp))
         Text(title, color = Color.White, fontSize = 15.sp, modifier = Modifier.weight(1f))
+        if (!badgeText.isNullOrBlank()) {
+            Spacer(Modifier.width(8.dp))
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = Color(0x2800C996),
+                border = BorderStroke(1.dp, ColorTurquoise)
+            ) {
+                Text(
+                    text = badgeText,
+                    color = ColorTurquoise,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
+        }
     }
 }
 
@@ -3190,62 +3515,302 @@ fun MenuItem(icon: String, title: String, textColor: Color = Color.White, onClic
 // ------------------------------------------------------------------------------------------------
 @Composable
 fun SleepTimerModal(
+    sleepTimerSecondsLeft: Int? = null,
+    sleepTimerEndOfTrack: Boolean = false,
     onDismiss: () -> Unit,
-    onSetTimer: (Int) -> Unit = {}
+    onSetTimer: (Int) -> Unit = {},
+    onSetEndOfTrack: () -> Unit = {},
+    onExtendTimer: (Int) -> Unit = {},
+    onCancelTimer: () -> Unit = {}
 ) {
-    var selectedOption by remember { mutableStateOf("10 секунд (Тест)") }
-    val options = listOf(
-        "10 секунд (Тест затухания)" to 10,
-        "15 минут" to 15 * 60,
-        "30 минут" to 30 * 60,
-        "45 минут" to 45 * 60,
-        "60 минут" to 60 * 60
+    var customMinutes by remember { mutableStateOf(20f) }
+    val isTimerActive = (sleepTimerSecondsLeft != null && sleepTimerSecondsLeft > 0) || sleepTimerEndOfTrack
+
+    val presetRow1 = listOf(
+        "5 мин" to 5 * 60,
+        "10 мин" to 10 * 60,
+        "15 мин" to 15 * 60,
+        "30 мин" to 30 * 60
+    )
+    val presetRow2 = listOf(
+        "45 мин" to 45 * 60,
+        "60 мин" to 60 * 60,
+        "90 мин" to 90 * 60
     )
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Color.White,
+        containerColor = Color(0xFF14192B),
         title = {
-            Text("Таймер сна (Sleep Timer)", color = Color.Black, fontWeight = FontWeight.Bold)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("⏱️", fontSize = 20.sp)
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = "Таймер сна",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp
+                )
+            }
         },
         text = {
-            Column {
-                Text(
-                    "Автоматическая остановка воспроизведения с плавным линейным снижением громкости (Crossfade 5 сек).",
-                    color = Color.DarkGray,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(bottom = 8.dp)
-                )
-                options.forEach { (label, _) ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // Active timer status banner with quick +5 min and Cancel actions
+                if (isTimerActive) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0x2200C996),
+                        border = BorderStroke(1.dp, ColorTurquoise),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (sleepTimerEndOfTrack) "Активен режим" else "Осталось",
+                                    color = ColorTextMuted,
+                                    fontSize = 12.sp
+                                )
+                                Text(
+                                    text = if (sleepTimerEndOfTrack) {
+                                        "До конца трека"
+                                    } else {
+                                        com.tohsoft.music.util.SleepTimerUtils.formatRemaining(sleepTimerSecondsLeft ?: 0)
+                                    },
+                                    color = ColorTurquoise,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 16.sp
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (!sleepTimerEndOfTrack) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color(0x2800C996),
+                                        border = BorderStroke(1.dp, Color(0x6600C996)),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { onExtendTimer(5) }
+                                    ) {
+                                        Text(
+                                            text = "+5 мин",
+                                            color = ColorTurquoise,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.sp,
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.padding(vertical = 8.dp)
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = Color(0x28EF4444),
+                                    border = BorderStroke(1.dp, Color(0x88EF4444)),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { onCancelTimer() }
+                                ) {
+                                    Text(
+                                        text = "Отключить",
+                                        color = Color(0xFFFCA5A5),
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.padding(vertical = 8.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // End of current track option
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (sleepTimerEndOfTrack) Color(0x3300C996) else Color(0x14FFFFFF),
+                    border = BorderStroke(
+                        1.dp,
+                        if (sleepTimerEndOfTrack) ColorTurquoise else Color(0x2AFFFFFF)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onSetEndOfTrack() }
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { selectedOption = label }
-                            .padding(vertical = 6.dp),
+                            .padding(horizontal = 12.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        RadioButton(
-                            selected = (selectedOption == label),
-                            onClick = { selectedOption = label },
-                            colors = RadioButtonDefaults.colors(selectedColor = ColorTurquoise)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(label, color = Color.Black, fontSize = 14.sp)
+                        Text("⏭️", fontSize = 18.sp)
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "В конце текущего трека",
+                                color = if (sleepTimerEndOfTrack) ColorTurquoise else Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
+                            )
+                            Text(
+                                text = "Остановит воспроизведение сразу после завершения текущей песни",
+                                color = ColorTextMuted,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp
+                            )
+                        }
+                        if (sleepTimerEndOfTrack) {
+                            Spacer(Modifier.width(6.dp))
+                            Text("✓", color = ColorTurquoise, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        }
                     }
                 }
+
+                // Quick preset durations
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Остановить через",
+                        color = ColorTextMuted,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        presetRow1.forEach { (label, secs) ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color(0x16FFFFFF),
+                                border = BorderStroke(1.dp, Color(0x2AFFFFFF)),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onSetTimer(secs) }
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.sp,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(vertical = 9.dp, horizontal = 4.dp),
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        presetRow2.forEach { (label, secs) ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color(0x16FFFFFF),
+                                border = BorderStroke(1.dp, Color(0x2AFFFFFF)),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onSetTimer(secs) }
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.sp,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(vertical = 9.dp, horizontal = 4.dp),
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Custom duration slider (1 - 120 minutes)
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0x10FFFFFF),
+                    border = BorderStroke(1.dp, Color(0x22FFFFFF)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        val chosenMins = customMinutes.toInt().coerceIn(
+                            com.tohsoft.music.util.SleepTimerUtils.MIN_CUSTOM_MINUTES,
+                            com.tohsoft.music.util.SleepTimerUtils.MAX_CUSTOM_MINUTES
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Своё время", color = ColorTextMuted, fontSize = 12.sp)
+                            Text(
+                                text = "$chosenMins мин",
+                                color = ColorTurquoise,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
+                            )
+                        }
+                        Slider(
+                            value = customMinutes,
+                            onValueChange = { customMinutes = it },
+                            valueRange = com.tohsoft.music.util.SleepTimerUtils.MIN_CUSTOM_MINUTES.toFloat()..
+                                com.tohsoft.music.util.SleepTimerUtils.MAX_CUSTOM_MINUTES.toFloat(),
+                            colors = SliderDefaults.colors(
+                                thumbColor = ColorTurquoise,
+                                activeTrackColor = ColorTurquoise,
+                                inactiveTrackColor = Color(0x33FFFFFF)
+                            )
+                        )
+                        Button(
+                            onClick = { onSetTimer(chosenMins * 60) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ColorTurquoise,
+                                contentColor = Color(0xFF041418)
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Запустить на $chosenMins мин",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = "Плавное затухание громкости за 5 секунд до паузы.",
+                    color = ColorTextMuted,
+                    fontSize = 11.sp
+                )
             }
         },
         confirmButton = {
-            TextButton(onClick = {
-                val chosenSecs = options.firstOrNull { it.first == selectedOption }?.second ?: 600
-                onSetTimer(chosenSecs)
-            }) {
-                Text("ОК", color = Color(0xFF1E3A8A), fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("ОТМЕНА", color = Color(0xFF1E3A8A), fontWeight = FontWeight.Bold)
+                Text("ЗАКРЫТЬ", color = ColorTurquoise, fontWeight = FontWeight.Bold)
             }
         }
     )
