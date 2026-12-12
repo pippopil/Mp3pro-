@@ -305,6 +305,7 @@ class AudiophileDSPProcessor : BaseAudioProcessor() {
         if (!dspEnabled) {
             outputBuffer.put(inputBuffer)
             outputBuffer.flip()
+            AudioWaveformBus.publishFromOutputBuffer(outputBuffer, inputAudioFormat.encoding, channels)
             return
         }
 
@@ -320,6 +321,7 @@ class AudiophileDSPProcessor : BaseAudioProcessor() {
         if (activeFilterCount == 0 && kotlin.math.abs(gain - 1.0f) < 1e-4f && !doCrossfeed) {
             outputBuffer.put(inputBuffer)
             outputBuffer.flip()
+            AudioWaveformBus.publishFromOutputBuffer(outputBuffer, enc, chCount)
             return
         }
 
@@ -383,6 +385,7 @@ class AudiophileDSPProcessor : BaseAudioProcessor() {
             outputBuffer.put(inputBuffer.get())
         }
         outputBuffer.flip()
+        AudioWaveformBus.publishFromOutputBuffer(outputBuffer, enc, chCount)
     }
 
     private fun processSingleSample(input: Float, ch: Int): Float {
@@ -409,9 +412,11 @@ class AudiophileDSPProcessor : BaseAudioProcessor() {
 
     override fun onFlush() {
         resetFilterStates()
+        AudioWaveformBus.clear()
     }
 
     override fun onReset() {
         resetFilterStates()
+        AudioWaveformBus.clear()
     }
 }

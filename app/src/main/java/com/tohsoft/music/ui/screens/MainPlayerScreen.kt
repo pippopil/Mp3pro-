@@ -2215,6 +2215,19 @@ fun FullPlayerScreen(
             )
         }
 
+        // REAL-TIME AUDIO VISUALIZER WAVEFORM (tap to cycle Wave / Oscilloscope / Spectrum)
+        val liveWaveProgress = if (durationMs > 0L) {
+            (currentPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+        com.tohsoft.music.ui.components.AudioWaveformVisualizer(
+            isPlaying = isPlaying,
+            progressFraction = liveWaveProgress,
+            height = if (isLyricsViewOpen) 42.dp else 52.dp,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+        )
+
         // PROGRESS SEEKBAR
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp)
