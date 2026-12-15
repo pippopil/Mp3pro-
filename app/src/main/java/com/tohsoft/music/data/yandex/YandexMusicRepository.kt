@@ -118,6 +118,19 @@ class YandexMusicRepository(
             return (400L * (1L shl clamped)).coerceAtMost(4000L)
         }
 
+        fun isTokenExpiredHttpCode(code: Int): Boolean {
+            return code == 401 || code == 403
+        }
+
+        fun describeHttpError(code: Int): String = when {
+            code == 401 -> "Срок действия OAuth-токена Яндекс Музыки истёк (HTTP 401) — выполните повторный вход через Яндекс ID"
+            code == 403 -> "Доступ запрещён (HTTP 403) — проверьте активную подписку Яндекс Плюс или обновите токен"
+            code == 404 -> "Плейлист или трек не найден (HTTP 404) — возможно, доступ ограничен владельцем"
+            code == 429 -> "Превышен лимит запросов к Яндекс Музыке (HTTP 429) — повторите через пару минут"
+            code in 500..599 -> "Сервер Яндекс Музыки временно недоступен (HTTP $code)"
+            else -> "Ошибка API Яндекс Музыки (HTTP $code)"
+        }
+
         private val OWNER_KIND_URL_REGEX = Regex(
             "(?:https?://)?(?:music\\.yandex\\.[a-z.]+/)?(?:iframe/#)?users/([^/?#\\s]+)/playlists/(\\d+)",
             RegexOption.IGNORE_CASE
@@ -327,10 +340,11 @@ class YandexMusicRepository(
             if (retry.isSuccess) return@withContext retry
         }
 
-        val friendlyErr = if (errMsg.contains("401")) {
-            "Токен отклонён ($errMsg). Проверьте символы (обычно начинается с y0__ — два подчёркивания) или войдите через Яндекс ID."
-        } else {
-            errMsg
+        val friendlyErr = when {
+            errMsg.contains("401") -> describeHttpError(401)
+            errMsg.contains("403") -> describeHttpError(403)
+            errMsg.contains("429") -> describeHttpError(429)
+            else -> errMsg
         }
         Result.failure(Exception(friendlyErr))
     }

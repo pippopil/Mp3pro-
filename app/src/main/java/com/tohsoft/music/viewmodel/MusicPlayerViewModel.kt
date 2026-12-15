@@ -218,7 +218,11 @@ data class PlayerUiState(
     val isBluetoothEnabled: Boolean = false,
     val hasBluetoothPermission: Boolean = true,
     val pairedBluetoothDevices: List<BluetoothAudioDeviceInfo> = emptyList(),
-    val isConnectingBluetooth: Boolean = false
+    val isConnectingBluetooth: Boolean = false,
+    val savedBluetoothEqPreset: String? = null,
+    // Скорость воспроизведения (подкасты/аудиокниги 0.5x–2.5x) и пропуск тишины
+    val playbackSpeed: Float = 1.0f,
+    val skipSilenceEnabled: Boolean = false
 )
 
 enum class RepeatMode {
@@ -778,19 +782,40 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         )
     }
 
+    private var lastAutoAppliedBtDeviceKey: String? = null
+
     fun refreshAudioOutputState(loadPaired: Boolean = false) {
         val app = getApplication<Application>()
         val summary = BluetoothAudioManager.getActiveOutputSummary(app)
         val hasPerm = BluetoothAudioManager.hasBluetoothConnectPermission(app)
         val btOn = BluetoothAudioManager.isBluetoothEnabled(app)
+        val savedPresetForDevice = if (summary.isBluetooth) {
+            BluetoothAudioManager.getSavedEqPresetForDevice(app, summary.label)
+        } else null
         _uiState.update {
             it.copy(
                 activeAudioOutputLabel = summary.label,
                 isBluetoothOutputActive = summary.isBluetooth,
                 isYandexStationOutputActive = summary.isYandexStation,
                 isBluetoothEnabled = btOn,
-                hasBluetoothPermission = hasPerm
+                hasBluetoothPermission = hasPerm,
+                savedBluetoothEqPreset = savedPresetForDevice
             )
+        }
+        // Автоматически применяем сохранённый профиль EQ при подключении к запомненному Bluetooth-устройству / ГУ
+        if (summary.isBluetooth && savedPresetForDevice != null) {
+            val devKey = BluetoothAudioManager.normalizeDeviceProfileKey(summary.label)
+            if (devKey.isNotBlank() && devKey != lastAutoAppliedBtDeviceKey) {
+                lastAutoAppliedBtDeviceKey = devKey
+                if (_uiState.value.activeEqPreset != savedPresetForDevice) {
+                    applyEqPreset(savedPresetForDevice)
+                    _uiState.update {
+                        it.copy(statusToastMessage = "🎧 Профиль «${summary.label}»: применён EQ «$savedPresetForDevice»")
+                    }
+                }
+            }
+        } else if (!summary.isBluetooth) {
+            lastAutoAppliedBtDeviceKey = null
         }
         if (loadPaired && hasPerm && btOn) {
             BluetoothAudioManager.loadPairedAudioDevices(app) { devices ->
@@ -798,6 +823,23 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             }
         } else if (loadPaired) {
             _uiState.update { it.copy(pairedBluetoothDevices = emptyList()) }
+        }
+    }
+
+    fun saveCurrentEqPresetForActiveBluetoothDevice() {
+        val state = _uiState.value
+        val label = state.activeAudioOutputLabel
+        if (!state.isBluetoothOutputActive || label.isBlank()) {
+            _uiState.update { it.copy(statusToastMessage = "Подключите Bluetooth-устройство или ГУ для сохранения профиля EQ") }
+            return
+        }
+        val preset = state.activeEqPreset
+        BluetoothAudioManager.saveEqPresetForDevice(getApplication(), label, preset)
+        _uiState.update {
+            it.copy(
+                savedBluetoothEqPreset = preset,
+                statusToastMessage = "✓ Для «$label» сохранён профиль EQ «$preset»"
+            )
         }
     }
 
@@ -1005,6 +1047,17 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val savedReverb = prefs.getInt(GlobalEqualizerService.KEY_EQ_REVERB, defaultPresetObj?.reverb?.toInt() ?: 0).toShort()
         val savedPreamp = prefs.getFloat(GlobalEqualizerService.KEY_EQ_PREAMP, defaultPresetObj?.preampDb ?: 0.0f)
 
+        val savedPlaybackSpeed = com.tohsoft.music.util.PlaybackSpeedPolicy.clampSpeed(
+            prefs.getFloat("playbackSpeed", 1.0f)
+        )
+        val savedSkipSilence = prefs.getBoolean("skipSilenceEnabled", false)
+        try {
+            exoPlayer.setPlaybackSpeed(savedPlaybackSpeed)
+            exoPlayer.skipSilenceEnabled = savedSkipSilence
+        } catch (e: Exception) {
+            CrashLogger.logNonFatal("ViewModel", "Не удалось применить скорость/пропуск тишины", e)
+        }
+
         _uiState.update {
             it.copy(
                 rememberPlayback = savedRemember,
@@ -1028,7 +1081,9 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 virtualizer = savedVirt,
                 loudnessGain = savedLoudness,
                 reverbPreset = savedReverb,
-                eqPreampDb = savedPreamp
+                eqPreampDb = savedPreamp,
+                playbackSpeed = savedPlaybackSpeed,
+                skipSilenceEnabled = savedSkipSilence
             )
         }
         GlobalEqualizerService.saveEqSettingsToPrefs(
@@ -1469,22 +1524,31 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             val savedAccounts = streamingAccountRepo.loadSavedAccounts()
             val activeAcc = savedAccounts.firstOrNull { it.id == _uiState.value.activeAccountId }
             val cachedYandexSongs = withContext(Dispatchers.IO) { loadYandexStreamCache() }
-            val mergedRaw = trackDatabase.applyRecordsToSongs((cachedYandexSongs + (activeAcc?.tracks ?: emptyList()) + rawList).distinctBy { it.id })
-            val listWithCovers = mergedRaw.map { song ->
-                if (song.coverUrl == null && (song.albumArtUri == null || song.albumArtUri.toString().isBlank())) {
-                    val gen = coverArtRepository.generateProceduralCover(song.id, song.title, song.artist)
-                    song.copy(coverUrl = gen.toString())
-                } else {
-                    song
+            val scanSummary = withContext(Dispatchers.IO) {
+                val mergedRaw = trackDatabase.applyRecordsToSongs(
+                    (cachedYandexSongs + (activeAcc?.tracks ?: emptyList()) + rawList).distinctBy { it.id }
+                )
+                val listWithCovers = mergedRaw.map { song ->
+                    if (song.coverUrl == null && (song.albumArtUri == null || song.albumArtUri.toString().isBlank())) {
+                        val gen = coverArtRepository.generateProceduralCover(song.id, song.title, song.artist)
+                        song.copy(coverUrl = gen.toString())
+                    } else {
+                        song
+                    }
                 }
+                val sorted = recomputeFilteredSongs(listWithCovers)
+                val tagsList = collectUniqueTags(listWithCovers)
+                Triple(listWithCovers, sorted, tagsList)
             }
-            val sorted = recomputeFilteredSongs(listWithCovers)
-            val tagsList = collectUniqueTags(listWithCovers)
+            val (listWithCovers, sorted, tagsList) = scanSummary
             val yandexCount = listWithCovers.count {
                 it.folder.contains("Yandex", ignoreCase = true) ||
                 it.dataPath.contains("Yandex", ignoreCase = true) ||
                 it.album.contains("Мне нравится", ignoreCase = true)
             }
+            val corruptSuffix = if (scanOut.skippedCorruptedCount > 0) {
+                " · пропущено битых: ${scanOut.skippedCorruptedCount}"
+            } else ""
             _uiState.update {
                 it.copy(
                     songs = listWithCovers,
@@ -1492,7 +1556,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     availableTags = tagsList,
                     isScanningStorage = false,
                     lastScanSyncedCount = scanOut.syncedDbCount.coerceAtLeast(listWithCovers.count { s -> !s.isBuiltIn }),
-                    statusToastMessage = "Сканирование завершено: ${sorted.size} треков в TrackDatabase (Яндекс Музыка: $yandexCount)"
+                    statusToastMessage = "Сканирование завершено: ${sorted.size} треков (Яндекс Музыка: $yandexCount$corruptSuffix)"
                 )
             }
         }
@@ -2251,6 +2315,122 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         persistPlaybackSnapshotNow()
     }
 
+    fun removeItemsFromPlaybackQueue(indices: Set<Int>) {
+        if (indices.isEmpty()) return
+        val state = _uiState.value
+        val queue = state.playbackQueue
+        if (queue.isEmpty()) return
+        val validIndices = indices.filter { it in queue.indices }.toSet()
+        if (validIndices.isEmpty()) return
+
+        val updatedQueue = com.tohsoft.music.util.PlaybackQueueUtils.removeIndices(queue, validIndices)
+        val currentId = state.currentSong?.id
+        val currentStillPresent = currentId != null && updatedQueue.any { it.id == currentId }
+        if (currentStillPresent || currentId == null) {
+            _uiState.update {
+                it.copy(
+                    playbackQueue = updatedQueue,
+                    statusToastMessage = "Удалено из очереди: ${validIndices.size}"
+                )
+            }
+            persistPlaybackSnapshotNow()
+            return
+        }
+
+        val wasPlaying = state.isPlaying
+        val replacement = updatedQueue.firstOrNull()
+        if (replacement == null) {
+            exoPlayer.pause()
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
+            _uiState.update {
+                it.copy(
+                    playbackQueue = emptyList(),
+                    currentSong = null,
+                    isPlaying = false,
+                    currentPositionMs = 0L,
+                    durationMs = 0L,
+                    isFullPlayerOpen = false,
+                    statusToastMessage = "Очередь очищена"
+                )
+            }
+            persistPlaybackSnapshotNow()
+        } else if (wasPlaying) {
+            playSong(
+                song = replacement,
+                explicitQueue = updatedQueue,
+                queueTitle = state.playbackQueueTitle,
+                isAutoNavigation = true
+            )
+        } else {
+            exoPlayer.pause()
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
+            _uiState.update {
+                it.copy(
+                    playbackQueue = updatedQueue,
+                    currentSong = replacement,
+                    isPlaying = false,
+                    currentPositionMs = 0L,
+                    durationMs = replacement.durationMs,
+                    statusToastMessage = "Удалено из очереди: ${validIndices.size}"
+                )
+            }
+            persistPlaybackSnapshotNow()
+        }
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        val clamped = com.tohsoft.music.util.PlaybackSpeedPolicy.clampSpeed(speed)
+        prefs.edit().putFloat("playbackSpeed", clamped).apply()
+        try {
+            exoPlayer.setPlaybackSpeed(clamped)
+        } catch (e: Exception) {
+            CrashLogger.logNonFatal("ViewModel", "Ошибка установки скорости $clamped", e)
+        }
+        val label = com.tohsoft.music.util.PlaybackSpeedPolicy.formatSpeedLabel(clamped)
+        _uiState.update {
+            it.copy(
+                playbackSpeed = clamped,
+                statusToastMessage = "Скорость воспроизведения: $label"
+            )
+        }
+    }
+
+    fun cyclePlaybackSpeed() {
+        val next = com.tohsoft.music.util.PlaybackSpeedPolicy.nextCycleSpeed(_uiState.value.playbackSpeed)
+        setPlaybackSpeed(next)
+    }
+
+    fun toggleSkipSilence(enabled: Boolean) {
+        prefs.edit().putBoolean("skipSilenceEnabled", enabled).apply()
+        try {
+            exoPlayer.skipSilenceEnabled = enabled
+        } catch (e: Exception) {
+            CrashLogger.logNonFatal("ViewModel", "Ошибка переключения пропуска тишины", e)
+        }
+        _uiState.update {
+            it.copy(
+                skipSilenceEnabled = enabled,
+                statusToastMessage = if (enabled) "⏩ Пропуск тишины включён" else "Пропуск тишины выключен"
+            )
+        }
+    }
+
+    fun playSmartPlaylist(smartId: String, title: String) {
+        val allSongs = _uiState.value.songs
+        val tracks = com.tohsoft.music.util.SmartPlaylistEngine.buildSmartTracks(smartId, allSongs)
+        if (tracks.isEmpty()) {
+            _uiState.update { it.copy(statusToastMessage = "Плейлист «$title» пока пуст — послушайте несколько треков") }
+            return
+        }
+        playSong(
+            song = tracks.first(),
+            explicitQueue = tracks,
+            queueTitle = title
+        )
+    }
+
     fun saveQueueAsPlaylist(name: String, icon: String = "🎶", colorHex: String = "#00C996") {
         val state = _uiState.value
         val queue = state.playbackQueue.ifEmpty { state.filteredSongs }
@@ -2982,24 +3162,31 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         notes: String,
         tags: List<String>
     ) {
-        trackDatabase.saveCustomMetadata(trackId, title, artist, album, genre, notes, tags)
-        _uiState.update { state ->
-            val updatedSongs = trackDatabase.applyRecordsToSongs(state.songs)
-            val updatedCurrent = state.currentSong?.let { cur ->
-                updatedSongs.firstOrNull { it.id == cur.id } ?: cur
+        val currentSongsSnapshot = _uiState.value.songs
+        viewModelScope.launch {
+            val (updatedSongs, allTags) = withContext(Dispatchers.IO) {
+                trackDatabase.saveCustomMetadata(trackId, title, artist, album, genre, notes, tags)
+                val merged = trackDatabase.applyRecordsToSongs(currentSongsSnapshot)
+                val uniqTags = collectUniqueTags(merged)
+                merged to uniqTags
             }
-            val updatedSelected = state.selectedSongForMenu?.let { sel ->
-                updatedSongs.firstOrNull { it.id == sel.id } ?: sel
+            _uiState.update { state ->
+                val updatedCurrent = state.currentSong?.let { cur ->
+                    updatedSongs.firstOrNull { it.id == cur.id } ?: cur
+                }
+                val updatedSelected = state.selectedSongForMenu?.let { sel ->
+                    updatedSongs.firstOrNull { it.id == sel.id } ?: sel
+                }
+                state.copy(
+                    songs = updatedSongs,
+                    filteredSongs = recomputeFilteredSongs(updatedSongs),
+                    currentSong = updatedCurrent,
+                    selectedSongForMenu = updatedSelected,
+                    availableTags = allTags,
+                    isPropertiesDialogOpen = false,
+                    statusToastMessage = "✓ Метаданные и теги сохранены в TrackDatabase"
+                )
             }
-            state.copy(
-                songs = updatedSongs,
-                filteredSongs = recomputeFilteredSongs(updatedSongs),
-                currentSong = updatedCurrent,
-                selectedSongForMenu = updatedSelected,
-                availableTags = collectUniqueTags(updatedSongs),
-                isPropertiesDialogOpen = false,
-                statusToastMessage = "✓ Метаданные и теги сохранены в TrackDatabase"
-            )
         }
     }
 
@@ -3238,8 +3425,12 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 if (account.providerId == "yandex") {
                     yandexSecurePrefs.edit().putString("yandex_oauth_token", account.credential).apply()
                 }
-                val allAccounts = streamingAccountRepo.loadSavedAccounts()
-                val taggedTracks = trackDatabase.applyRecordsToSongs(account.tracks)
+                val (allAccounts, taggedTracks, allTags) = withContext(Dispatchers.IO) {
+                    val accs = streamingAccountRepo.loadSavedAccounts()
+                    val merged = trackDatabase.applyRecordsToSongs(account.tracks)
+                    val uniq = collectUniqueTags(merged)
+                    Triple(accs, merged, uniq)
+                }
                 _uiState.update { state ->
                     state.copy(
                         isConnectingAccount = false,
@@ -3252,7 +3443,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         activeGenreFilter = "Все",
                         activeTagFilter = "",
                         selectedFolder = null,
-                        availableTags = collectUniqueTags(taggedTracks),
+                        availableTags = allTags,
                         currentSong = taggedTracks.firstOrNull(),
                         durationMs = taggedTracks.firstOrNull()?.durationMs ?: 0L,
                         statusToastMessage = "✓ ${account.displayName}: загружено ${taggedTracks.size} треков"
@@ -3322,11 +3513,12 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         song.copy(coverUrl = gen.toString())
                     } else song
                 }
-                Triple(allAccounts, acc, withCovers)
+                val tagsList = collectUniqueTags(withCovers)
+                Pair(Triple(allAccounts, acc, withCovers), tagsList)
             }
-            val (allAccounts, acc, withCovers) = loaded
+            val (tripleLoaded, tagsList) = loaded
+            val (allAccounts, acc, withCovers) = tripleLoaded
             val sorted = recomputeFilteredSongs(withCovers, query = "", genre = "Все", tag = "")
-            val tagsList = collectUniqueTags(withCovers)
 
             _uiState.update { state ->
                 state.copy(
@@ -4089,8 +4281,9 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     exoPlayer.stop()
                     exoPlayer.clearMediaItems()
 
-                    val allAccounts = streamingAccountRepo.loadSavedAccounts()
-                    val tagged = trackDatabase.applyRecordsToSongs(streamSongs)
+                    val (allAccounts, tagged) = withContext(Dispatchers.IO) {
+                        streamingAccountRepo.loadSavedAccounts() to trackDatabase.applyRecordsToSongs(streamSongs)
+                    }
                     val sorted = recomputeFilteredSongs(tagged, query = "", genre = "Все", tag = "")
                     _uiState.update { state ->
                         state.copy(
@@ -4664,6 +4857,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         equalizerManager?.release()
         MediaNotificationService.detachPlayer(exoPlayer)
         exoPlayer.release()
+        snapshotIoScope.coroutineContext[Job]?.cancel()
         super.onCleared()
     }
 }

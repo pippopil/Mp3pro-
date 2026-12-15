@@ -319,6 +319,13 @@ class PlayerWidgetProvider : AppWidgetProvider() {
         super.onReceive(context, intent)
         val action = intent.action ?: return
         if (action == ACTION_WIDGET_PLAY_PAUSE || action == ACTION_WIDGET_NEXT || action == ACTION_WIDGET_PREV) {
+            // Защита экспортированного receiver: игнорируем команды, если на рабочем столе не установлен ни один виджет
+            val manager = AppWidgetManager.getInstance(context.applicationContext)
+            val activeIds = manager?.getAppWidgetIds(
+                ComponentName(context.applicationContext, PlayerWidgetProvider::class.java)
+            ) ?: IntArray(0)
+            if (activeIds.isEmpty()) return
+
             val cb = MediaNotificationService.mediaCallbacks
             if (cb != null) {
                 when (action) {

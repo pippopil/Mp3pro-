@@ -1,6 +1,9 @@
 name: Build & Dual Release MP3 Player Pro
 
 on:
+  pull_request:
+    branches:
+      - main
   push:
     branches:
       - main
@@ -10,11 +13,15 @@ on:
   workflow_dispatch:
     inputs:
       version_name:
-        description: 'Версия для двойного релиза (напр. 1.1.2)'
+        description: 'Версия для двойного релиза (напр. 1.1.3)'
         required: true
-        default: '1.1.2'
+        default: '1.1.3'
       is_prerelease:
         description: 'Пометить как предрелиз?'
+        type: boolean
+        default: false
+      force_republish:
+        description: 'Переопубликовать существующий тег (только вручную)?'
         type: boolean
         default: false
 
@@ -23,7 +30,7 @@ permissions:
 
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref == 'refs/heads/main' }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/main' || github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -53,7 +60,7 @@ jobs:
           fi
           chmod +x ./gradlew
 
-      - name: 🏷️ Determine Version Name
+      - name: 🏷️ Determine Version & Release Eligibility
         id: version_step
         run: |
           if [ -n "${{ github.event.inputs.version_name }}" ]; then
@@ -62,7 +69,7 @@ jobs:
             VER="${GITHUB_REF#refs/tags/v}"
           else
             VER=$(grep -oE 'defaultVersionName\s*=\s*"[^"]+"' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)"/\1/')
-            VER="${VER:-1.1.2}"
+            VER="${VER:-1.1.3}"
           fi
           VER="${VER%-car}"
           IS_PRE="false"
@@ -71,16 +78,36 @@ jobs:
           fi
           BUILD_DATE_UTC=$(date -u +"%Y-%m-%d %H:%M UTC")
           SHORT_SHA="${GITHUB_SHA::7}"
+
+          TAG_EXISTS="false"
+          if git rev-parse -q --verify "refs/tags/v${VER}" >/dev/null; then
+            TAG_EXISTS="true"
+          fi
+
+          SHOULD_PUBLISH="false"
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            SHOULD_PUBLISH="false"
+          elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            SHOULD_PUBLISH="true"
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            if [ "$TAG_EXISTS" = "false" ] || [ "${{ github.event.inputs.force_republish }}" = "true" ]; then
+              SHOULD_PUBLISH="true"
+            fi
+          elif [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            # Авто-публикация нового релиза при синхронизации с main, когда версия в app/build.gradle.kts повышена
+            # (не перезаписываем force-push'ем уже опубликованные старые теги при обычных WIP-коммитах)
+            if [ "$TAG_EXISTS" = "false" ]; then
+              SHOULD_PUBLISH="true"
+            fi
+          fi
+
           echo "VERSION_NAME=$VER" >> $GITHUB_ENV
           echo "IS_PRERELEASE=$IS_PRE" >> $GITHUB_ENV
           echo "BUILD_DATE_UTC=$BUILD_DATE_UTC" >> $GITHUB_ENV
           echo "SHORT_SHA=$SHORT_SHA" >> $GITHUB_ENV
-          if [ "${{ github.ref }}" = "refs/heads/main" ] || [[ "${{ github.ref }}" == refs/tags/v* ]] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "IS_RELEASE_RUN=true" >> $GITHUB_ENV
-          else
-            echo "IS_RELEASE_RUN=false" >> $GITHUB_ENV
-          fi
-          echo "Determined version: $VER (prerelease=$IS_PRE, sha=$SHORT_SHA, build=$BUILD_DATE_UTC)"
+          echo "TAG_EXISTS=$TAG_EXISTS" >> $GITHUB_ENV
+          echo "IS_RELEASE_RUN=$SHOULD_PUBLISH" >> $GITHUB_ENV
+          echo "Determined version: $VER (tag_exists=$TAG_EXISTS, publish=$SHOULD_PUBLISH, prerelease=$IS_PRE, sha=$SHORT_SHA)"
 
       - name: 🔐 Decode Permanent Release Keystore
         env:
@@ -100,10 +127,10 @@ jobs:
             exit 1
           else
             echo "HAS_RELEASE_KEYSTORE=false" >> $GITHUB_ENV
-            echo "Non-release CI verification run on main without signing secrets (debug signing allowed for build check only)"
+            echo "CI verification run without release publishing (debug signing allowed for build check only)"
           fi
 
-      - name: 🧪 Run Unit Tests
+      - name: 🧪 Run Unit Tests (Standard + Car)
         run: ./gradlew testStandardDebugUnitTest testCarDebugUnitTest --stacktrace
 
       - name: 📱 Build Standard Edition (APK & AAB, targetSdk 34)
@@ -203,18 +230,29 @@ jobs:
           name: MP3PlayerPro-Car-v${{ env.VERSION_NAME }}
           path: release-car/*
 
-      - name: 🏷️ Update Release Tags to Latest Synced Commit
-        if: github.ref == 'refs/heads/main'
+      - name: ℹ️ Release Skip Notice (Existing Tag)
+        if: env.IS_RELEASE_RUN != 'true' && github.ref == 'refs/heads/main'
+        run: |
+          echo "::notice::Тег v${VERSION_NAME} уже опубликован. Чтобы создать новый релиз, увеличьте defaultVersionName в app/build.gradle.kts (или запустите workflow_dispatch с force_republish=true)."
+
+      - name: 🏷️ Create Immutable Release Tags
+        if: env.IS_RELEASE_RUN == 'true' && !startsWith(github.ref, 'refs/tags/v')
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -f "v${{ env.VERSION_NAME }}" "${{ github.sha }}"
-          git tag -f "v${{ env.VERSION_NAME }}-car" "${{ github.sha }}"
-          git push origin -f "refs/tags/v${{ env.VERSION_NAME }}" "refs/tags/v${{ env.VERSION_NAME }}-car"
+          if [ "${{ env.TAG_EXISTS }}" = "true" ] && [ "${{ github.event.inputs.force_republish }}" = "true" ]; then
+            git tag -f "v${{ env.VERSION_NAME }}" "${{ github.sha }}"
+            git tag -f "v${{ env.VERSION_NAME }}-car" "${{ github.sha }}"
+            git push origin -f "refs/tags/v${{ env.VERSION_NAME }}" "refs/tags/v${{ env.VERSION_NAME }}-car"
+          else
+            git tag "v${{ env.VERSION_NAME }}" "${{ github.sha }}"
+            git tag "v${{ env.VERSION_NAME }}-car" "${{ github.sha }}"
+            git push origin "refs/tags/v${{ env.VERSION_NAME }}" "refs/tags/v${{ env.VERSION_NAME }}-car"
+          fi
 
       - name: 📱🚗 Publish Combined Latest GitHub Release (Standard + Car HU)
         uses: softprops/action-gh-release@v2
-        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        if: env.IS_RELEASE_RUN == 'true'
         with:
           tag_name: v${{ env.VERSION_NAME }}
           target_commitish: ${{ github.sha }}
@@ -236,17 +274,17 @@ jobs:
             * 📦 **`MP3PlayerPro.aab`** — подписанный пакет для Google Play / RuStore
 
             #### ✨ Новое в релизе v${{ env.VERSION_NAME }}:
-            * **Единый DSP-тракт без двойной эквализации** — честный 10-полосный и параметрический PRO EQ (реальные частота, добротность Q, Low/High-Shelf и преамп) без конфликта с аппаратным EQ.
-            * **Очередь воспроизведения, таймер сна, синхронизированная лирика и 36-полосный визуализатор** в реальном времени прямо в плеере.
-            * **Обход конфликта эквалайзеров** — защита от вылетов со сторонними автозапускающимися эквалайзерами (Poweramp Equalizer, Viper4Android, Wavelet, штатный DSP) всегда доступна в Настройках и на экране Эквалайзера (в версии для ГУ включена по умолчанию).
-            * **Выбор кэша в МБ** — **32 / 64 / 128 МБ** в версии для ГУ и **64 / 128 / 512 МБ / 1 ГБ / 2 ГБ** в стандартной версии.
-            * **In-App Update** — проверка и установка свежих релизов GitHub прямо из Настроек.
-            * **Audio Focus для навигатора** — приглушение музыки или пауза при голосовых подсказках.
-            * **Автосохранение краш-логов** в папку `Download/`.
+            * **Виджет рабочего стола 4×1 / 4×2** с адаптивной раскладкой, обложкой и прогрессом трека.
+            * **Скачивание произвольных плейлистов Яндекс Музыки целиком** по ссылке (`music.yandex.ru/users/.../playlists/...` и UUID) с понятной диагностикой истечения токена.
+            * **Android Auto — 6 категорий** (добавлены «Альбомы» и «Жанры» с обложками и поиском).
+            * **Умные офлайн-плейлисты** («Топ любимых», «Недавно слушали», «Забытые треки») на базе локальной Room БД без облака.
+            * **Скорость воспроизведения (0.5x–2.5x) и пропуск тишины** для подкастов и аудиокниг, а также **профили EQ по Bluetooth-устройствам**.
+            * **Поиск и групповое удаление в очереди**, свайпы влево/вправо на мини-плеере, стабильные ключи во всех списках Compose.
+            * **Усиление надёжности и безопасности**: убран `allowMainThreadQueries()` из Room, добавлен `networkSecurityConfig` (HTTPS по умолчанию), валидация входящих Broadcast-событий, отмена `snapshotIoScope` в `onCleared()`, защита сканера от битых файлов + поддержка Hi-Res форматов (`ALAC`, `AIFF`, `DSF`, `WV`, `APE`).
 
       - name: 🚗 Publish Dedicated Car Head Unit GitHub Release
         uses: softprops/action-gh-release@v2
-        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        if: env.IS_RELEASE_RUN == 'true'
         with:
           tag_name: v${{ env.VERSION_NAME }}-car
           target_commitish: ${{ github.sha }}
@@ -264,9 +302,8 @@ jobs:
             * **`MP3PlayerPro-Car.apk`**
 
             #### ✨ Особенности и новинки сборки для ГУ:
-            * **Обход конфликта эквалайзеров включён по умолчанию** — полностью предотвращает вылеты при запуске локальных и потоковых треков на ГУ со сторонним автозапускающимся эквалайзером (Poweramp Equalizer, штатный DSP и др.). Всегда доступен в Настройках и на экране Эквалайзера.
-            * **Поэтапный запуск для ГУ** — отложенная инициализация тяжёлых сервисов до готовности MediaSession, PCM 16-бит вывод и защита от нехватки места на Android 9.
-            * **Компактный дисковый кэш для ГУ (32 / 64 / 128 МБ)** — безопасная буферизация стриминга без переполнения памяти магнитолы.
-            * **Постоянный release-ключ** (v1+v2 без v3/v4) — обновления ставятся поверх прямо из приложения без флешки.
-            * **Audio Focus для навигатора** — приглушение музыки (ducking) или автопауза при подсказках.
-            * **Краш-логи в `Download/`** — автоматическая запись отчёта об ошибке без ADB.
+            * **Виджет рабочего стола 4×1 / 4×2**, **Android Auto (6 категорий с Альбомами и Жанрами)** и **скачивание плейлистов Яндекса целиком**.
+            * **Профили EQ по Bluetooth-устройствам**, **умные офлайн-плейлисты** и **управление скоростью (0.5x–2.5x) + пропуск тишины**.
+            * **Room БД без блокировки главного потока** — плавная прокрутка и отсутствие фризов на слабых ГУ.
+            * **Обход конфликта эквалайзеров включён по умолчанию** + автоматический режим совместимости для современных ГУ Android 10+.
+            * **Поэтапный запуск для ГУ** с трекингом стадий инициализации и компактный кэш **32 / 64 / 128 МБ**.

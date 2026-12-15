@@ -33,7 +33,6 @@ abstract class RoomTrackDatabase : RoomDatabase() {
                     "mp3pro_room_tracks.db"
                 )
                     .addMigrations(*MIGRATIONS)
-                    .allowMainThreadQueries()
                     .build()
                     .also { INSTANCE = it }
             }

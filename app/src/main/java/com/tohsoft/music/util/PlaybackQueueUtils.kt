@@ -34,6 +34,31 @@ object PlaybackQueueUtils {
     }
 
     /**
+     * Batch-removes all elements whose indices appear in [indicesToRemove], returning a new list.
+     */
+    fun <T> removeIndices(list: List<T>, indicesToRemove: Set<Int>): List<T> {
+        if (list.isEmpty() || indicesToRemove.isEmpty()) return list
+        return list.filterIndexed { index, _ -> index !in indicesToRemove }
+    }
+
+    /**
+     * Filters indexed queue entries by case-insensitive search query on title/artist.
+     */
+    fun <T> filterIndexedByQuery(
+        items: List<T>,
+        query: String,
+        titleSelector: (T) -> String,
+        artistSelector: (T) -> String
+    ): List<IndexedValue<T>> {
+        val q = query.trim()
+        if (q.isEmpty()) return items.withIndex().toList()
+        return items.withIndex().filter { (_, item) ->
+            titleSelector(item).contains(q, ignoreCase = true) ||
+                artistSelector(item).contains(q, ignoreCase = true)
+        }
+    }
+
+    /**
      * Clears every item in [items] except the first item whose ID matches [keepId].
      */
     fun <T> clearExceptId(items: List<T>, keepId: Long?, idSelector: (T) -> Long): List<T> {

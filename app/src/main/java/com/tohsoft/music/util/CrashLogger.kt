@@ -79,6 +79,33 @@ object CrashLogger {
         }
     }
 
+    private val recentNonFatalLogs = ArrayDeque<String>(40)
+    private val nonFatalLock = Any()
+
+    /**
+     * Записывает нефатальную ошибку в кольцевой буфер диагностики и Logcat вместо молчаливого printStackTrace().
+     */
+    fun logNonFatal(tag: String, message: String, throwable: Throwable? = null) {
+        val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        val errDetail = throwable?.let { " [${it.javaClass.simpleName}: ${it.message ?: ""}]" }.orEmpty()
+        val line = "$stamp [$tag] $message$errDetail"
+        try {
+            android.util.Log.w("MP3Pro/$tag", "$message$errDetail", throwable)
+        } catch (_: Throwable) {
+            // Безопасно в JVM unit-тестах, где android.util.Log не замокан
+        }
+        synchronized(nonFatalLock) {
+            if (recentNonFatalLogs.size >= 40) {
+                recentNonFatalLogs.removeFirst()
+            }
+            recentNonFatalLogs.addLast(line)
+        }
+    }
+
+    fun getRecentNonFatalLogs(): List<String> = synchronized(nonFatalLock) {
+        recentNonFatalLogs.toList()
+    }
+
     fun saveDiagnosticSnapshot(context: Context, extraInfo: String = ""): Result<String> {
         return try {
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
@@ -87,6 +114,7 @@ object CrashLogger {
             val lastCrashFile = prefs.getString(KEY_LAST_CRASH_FILE, null)
             val lastCrashTime = prefs.getString(KEY_LAST_CRASH_TIME, null)
             val lastCrashErr = prefs.getString(KEY_LAST_CRASH_ERROR, null)
+            val nonFatal = getRecentNonFatalLogs()
             val report = buildString {
                 append(buildHeader(context, "Diagnostic Report"))
                 if (extraInfo.isNotBlank()) {
@@ -99,6 +127,11 @@ object CrashLogger {
                     appendLine("Last Crash Error: ${lastCrashErr ?: "-"}")
                 } else {
                     appendLine("No uncaught crashes recorded on this device.")
+                }
+                if (nonFatal.isNotEmpty()) {
+                    appendLine("--------------------------------------------------")
+                    appendLine("Recent Non-Fatal Diagnostics (${nonFatal.size}):")
+                    nonFatal.forEach { appendLine("  $it") }
                 }
             }
             val savedPath = saveTextToDownload(context, fileName, report, alsoWriteLatest = false)

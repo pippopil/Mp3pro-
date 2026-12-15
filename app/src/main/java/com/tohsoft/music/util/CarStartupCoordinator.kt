@@ -26,14 +26,37 @@ object CarStartupCoordinator {
     private val _isMediaSessionReady = MutableStateFlow(false)
     val isMediaSessionReady: StateFlow<Boolean> = _isMediaSessionReady.asStateFlow()
 
+    private val _startupProgress = MutableStateFlow(if (BuildConfig.IS_CAR_EDITION) 0.25f else 1.0f)
+    val startupProgress: StateFlow<Float> = _startupProgress.asStateFlow()
+
+    private val _startupStageLabel = MutableStateFlow(
+        if (BuildConfig.IS_CAR_EDITION) "Инициализация MediaSession ГУ..." else "Готово"
+    )
+    val startupStageLabel: StateFlow<String> = _startupStageLabel.asStateFlow()
+
+    fun isModernCarHeadUnit(): Boolean {
+        return BuildConfig.IS_CAR_EDITION && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q
+    }
+
+    fun updateStage(progress: Float, label: String) {
+        _startupProgress.value = progress.coerceIn(0f, 1f)
+        _startupStageLabel.value = label
+    }
+
     fun markActivityMediaSessionReady() {
         _isActivityMediaSessionReady.value = true
         _isMediaSessionReady.value = true
+        updateStage(0.65f, "MediaSession активна · загрузка библиотеки...")
     }
 
     fun markServiceMediaSessionReady() {
         _isServiceMediaSessionReady.value = true
         _isMediaSessionReady.value = true
+        updateStage(0.80f, "Служба Android Auto готова")
+    }
+
+    fun markStartupComplete() {
+        updateStage(1.0f, "Готово")
     }
 
     fun isReadyNow(): Boolean = _isMediaSessionReady.value

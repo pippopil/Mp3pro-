@@ -6,6 +6,29 @@ import android.content.Intent
 import android.media.audiofx.AudioEffect
 import android.os.Build
 import com.tohsoft.music.service.GlobalEqualizerService
+import com.tohsoft.music.util.CrashLogger
+
+/**
+ * Чистый валидатор входящих Broadcast-событий AudioEffect (защита экспортированного receiver от поддельных данных).
+ */
+object AudioSessionBroadcastValidator {
+    private val VALID_PACKAGE_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)+$")
+
+    fun isAllowedAction(action: String?): Boolean {
+        return action == AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION ||
+            action == AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION
+    }
+
+    fun isValidSessionId(audioSessionId: Int): Boolean {
+        return audioSessionId >= 0
+    }
+
+    fun sanitizeCallerPackage(rawPackage: String?): String? {
+        val trimmed = rawPackage?.trim() ?: return null
+        if (trimmed.length !in 3..128) return null
+        return if (VALID_PACKAGE_REGEX.matches(trimmed)) trimmed else null
+    }
+}
 
 /**
  * Приёмник широковещательных намерений AudioEffect.
@@ -16,8 +39,14 @@ class AudioSessionReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action ?: return
-        val audioSessionId = intent.getIntExtra(AudioEffect.EXTRA_AUDIO_SESSION, 0)
-        val packageName = intent.getStringExtra(AudioEffect.EXTRA_PACKAGE_NAME) ?: "Сторонний плеер"
+        if (!AudioSessionBroadcastValidator.isAllowedAction(action)) return
+
+        val audioSessionId = intent.getIntExtra(AudioEffect.EXTRA_AUDIO_SESSION, -1)
+        if (!AudioSessionBroadcastValidator.isValidSessionId(audioSessionId)) return
+
+        val rawPkg = intent.getStringExtra(AudioEffect.EXTRA_PACKAGE_NAME)
+        val packageName = AudioSessionBroadcastValidator.sanitizeCallerPackage(rawPkg) ?: return
+
         // Игнорируем собственные широковещательные события
         if (packageName == context.packageName) return
 
@@ -62,7 +91,7 @@ class AudioSessionReceiver : BroadcastReceiver() {
                 context.startService(serviceIntent)
             }
         } catch (e: Exception) {
-            e.printStackTrace()
+            CrashLogger.logNonFatal("AudioSessionReceiver", "Не удалось запустить GlobalEqualizerService для $packageName", e)
         }
     }
 }

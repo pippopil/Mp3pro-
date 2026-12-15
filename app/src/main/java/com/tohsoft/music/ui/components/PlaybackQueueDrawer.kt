@@ -61,12 +61,18 @@ fun PlaybackQueueDrawer(
     onPlayAtIndex: (Int) -> Unit,
     onMoveItem: (Int, Int) -> Unit,
     onRemoveItem: (Int) -> Unit,
+    onRemoveItems: (Set<Int>) -> Unit = { indices ->
+        indices.sortedDescending().forEach { onRemoveItem(it) }
+    },
     onClearUpcoming: () -> Unit,
     onSaveAsPlaylist: (name: String, icon: String, colorHex: String) -> Unit
 ) {
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var showSaveDialog by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var isMultiSelectMode by remember { mutableStateOf(false) }
+    var selectedIndices by remember { mutableStateOf(setOf<Int>()) }
 
     // Drag-to-reorder state tracked by stableKey so rapid swaps stay locked to the grabbed row
     var draggingKey by remember { mutableStateOf<String?>(null) }
@@ -83,6 +89,19 @@ fun PlaybackQueueDrawer(
     }
     val currentKeyedQueue by rememberUpdatedState(keyedQueue)
     val latestOnMoveItem by rememberUpdatedState(onMoveItem)
+    val filteredIndexedQueue = remember(keyedQueue, searchQuery) {
+        PlaybackQueueUtils.filterIndexedByQuery(
+            items = keyedQueue,
+            query = searchQuery,
+            titleSelector = { it.song.title },
+            artistSelector = { it.song.artist }
+        )
+    }
+    LaunchedEffect(queue.size) {
+        if (selectedIndices.isNotEmpty()) {
+            selectedIndices = selectedIndices.filter { it in queue.indices }.toSet()
+        }
+    }
 
     val totalDurationMs = remember(queue) { queue.sumOf { it.durationMs.coerceAtLeast(0L) } }
     val summaryText = remember(queue.size, totalDurationMs) {
@@ -252,6 +271,29 @@ fun PlaybackQueueDrawer(
                     val canClear = queue.size > 1 || (queue.size == 1 && currentSong == null)
                     Surface(
                         shape = RoundedCornerShape(12.dp),
+                        color = if (isMultiSelectMode) Color(0x3338BDF8) else Color(0x16FFFFFF),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isMultiSelectMode) Color(0xFF38BDF8) else Color(0x28FFFFFF)
+                        ),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled = queue.isNotEmpty()) {
+                                isMultiSelectMode = !isMultiSelectMode
+                                selectedIndices = emptySet()
+                            }
+                    ) {
+                        Text(
+                            text = if (isMultiSelectMode) "Готово" else "☑ Выбрать",
+                            color = if (isMultiSelectMode) Color(0xFFBAE6FD) else Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 9.dp)
+                        )
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
                         color = if (canClear) Color(0x22EF4444) else Color(0x10FFFFFF),
                         border = BorderStroke(
                             1.dp,
@@ -264,15 +306,93 @@ fun PlaybackQueueDrawer(
                         Text(
                             text = "Очистить",
                             color = if (canClear) QueueDanger else QueueMuted,
-                            fontSize = 12.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 9.dp)
                         )
                     }
                 }
 
-                // Subtle hint for drag & buttons
-                if (queue.size > 1) {
+                // Поиск по очереди воспроизведения
+                if (queue.size > 2) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Поиск по очереди (название или артист)...", color = QueueMuted, fontSize = 12.sp) },
+                        singleLine = true,
+                        trailingIcon = if (searchQuery.isNotEmpty()) {
+                            {
+                                Text(
+                                    text = "✕",
+                                    color = QueueMuted,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier
+                                        .clickable { searchQuery = "" }
+                                        .padding(6.dp)
+                                )
+                            }
+                        } else null,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            focusedBorderColor = QueueTurquoise,
+                            unfocusedBorderColor = Color(0x33FFFFFF),
+                            cursorColor = QueueTurquoise
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                    )
+                }
+
+                // Панель группового удаления при включённом режиме выбора
+                if (isMultiSelectMode) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Выбрано: ${selectedIndices.size}",
+                            color = Color(0xFFBAE6FD),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = {
+                                val visibleIdx = filteredIndexedQueue.map { it.index }.toSet()
+                                selectedIndices = if (selectedIndices.containsAll(visibleIdx)) {
+                                    emptySet()
+                                } else {
+                                    visibleIdx
+                                }
+                            }
+                        ) {
+                            Text("Выбрать все", color = QueueTurquoise, fontSize = 11.sp)
+                        }
+                        Button(
+                            enabled = selectedIndices.isNotEmpty(),
+                            onClick = {
+                                val toRemove = selectedIndices
+                                selectedIndices = emptySet()
+                                isMultiSelectMode = false
+                                onRemoveItems(toRemove)
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFEF4444),
+                                contentColor = Color.White
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text("Удалить (${selectedIndices.size})", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                } else if (queue.size > 1 && searchQuery.isBlank()) {
                     Text(
                         text = "Потяните за ☰ или используйте ▲ / ▼ для смены порядка треков",
                         color = QueueMuted,
@@ -287,7 +407,7 @@ fun PlaybackQueueDrawer(
                 )
 
                 // Queue Items List
-                if (keyedQueue.isEmpty()) {
+                if (filteredIndexedQueue.isEmpty()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -323,23 +443,28 @@ fun PlaybackQueueDrawer(
                             .weight(1f)
                     ) {
                         itemsIndexed(
-                            items = keyedQueue,
-                            key = { _, item -> item.stableKey }
-                        ) { index, item ->
+                            items = filteredIndexedQueue,
+                            key = { _, indexed -> indexed.value.stableKey }
+                        ) { _, indexed ->
+                            val index = indexed.index
+                            val item = indexed.value
                             val song = item.song
                             val isCurrent = currentSong?.id == song.id
+                            val isSelectedForBulk = index in selectedIndices
                             val isDragging = draggingKey == item.stableKey
 
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
                                 color = when {
+                                    isSelectedForBulk -> Color(0x33EF4444)
                                     isDragging -> Color(0xFF193055)
                                     isCurrent -> Color(0x2800C996)
                                     else -> Color(0x14FFFFFF)
                                 },
                                 border = BorderStroke(
-                                    width = if (isDragging || isCurrent) 1.dp else 0.75.dp,
+                                    width = if (isSelectedForBulk || isDragging || isCurrent) 1.dp else 0.75.dp,
                                     color = when {
+                                        isSelectedForBulk -> Color(0xFFEF4444)
                                         isDragging -> Color(0xFF38BDF8)
                                         isCurrent -> QueueTurquoise
                                         else -> Color(0x22FFFFFF)
@@ -355,7 +480,17 @@ fun PlaybackQueueDrawer(
                                         scaleY = if (isDragging) 1.02f else 1f
                                     }
                                     .clip(RoundedCornerShape(14.dp))
-                                    .clickable { onPlayAtIndex(index) }
+                                    .clickable {
+                                        if (isMultiSelectMode) {
+                                            selectedIndices = if (index in selectedIndices) {
+                                                selectedIndices - index
+                                            } else {
+                                                selectedIndices + index
+                                            }
+                                        } else {
+                                            onPlayAtIndex(index)
+                                        }
+                                    }
                             ) {
                                 Row(
                                     modifier = Modifier

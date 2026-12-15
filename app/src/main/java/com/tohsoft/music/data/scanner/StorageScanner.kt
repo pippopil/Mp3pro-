@@ -19,7 +19,8 @@ data class StorageScanOutput(
     val songs: List<Song>,
     val scannedPaths: List<String>,
     val syncedDbCount: Int,
-    val permissionMode: String
+    val permissionMode: String,
+    val skippedCorruptedCount: Int = 0
 )
 
 class StorageScanner(private val context: Context) {
@@ -27,7 +28,13 @@ class StorageScanner(private val context: Context) {
     private val trackDbPrefs = context.getSharedPreferences("mp3pro_track_database", Context.MODE_PRIVATE)
 
     companion object {
-        private val AUDIO_EXTS = setOf("mp3", "m4a", "flac", "wav", "ogg", "aac", "opus")
+        // Поддержка стандартных и Hi-Res / Lossless форматов (FLAC, ALAC, WAV, AIFF, DSD, WavPack, APE, Opus)
+        val AUDIO_EXTS = setOf(
+            "mp3", "m4a", "flac", "wav", "ogg", "aac", "opus",
+            "alac", "aiff", "aif", "dsf", "dff", "wv", "ape"
+        )
+
+        fun isSupportedAudioExtension(ext: String): Boolean = ext.lowercase() in AUDIO_EXTS
 
         fun hasManageExternalStorage(): Boolean {
             return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -86,6 +93,7 @@ class StorageScanner(private val context: Context) {
     fun scanPublicMusicDirectories(alreadyIndexedPaths: Set<String> = emptySet()): StorageScanOutput {
         val discovered = mutableListOf<Song>()
         val scannedPaths = mutableListOf<String>()
+        var skippedCorruptedCount = 0
         val permissionMode = when {
             hasManageExternalStorage() -> "MANAGE_EXTERNAL_STORAGE"
             hasAudioScanPermission(context) -> "READ_MEDIA_AUDIO"
@@ -93,7 +101,7 @@ class StorageScanner(private val context: Context) {
         }
 
         if (permissionMode == "NONE") {
-            return StorageScanOutput(discovered, scannedPaths, 0, permissionMode)
+            return StorageScanOutput(discovered, scannedPaths, 0, permissionMode, 0)
         }
 
         collectPublicMusicRoots().forEach { rootDir ->
@@ -110,6 +118,7 @@ class StorageScanner(private val context: Context) {
                     var artist = "Неизвестный исполнитель"
                     var album = file.parentFile?.name ?: "Music"
                     var durationMs = 180_000L
+                    var isCorrupted = false
 
                     if (title.contains(" - ")) {
                         val parts = title.split(" - ", limit = 2)
@@ -120,17 +129,37 @@ class StorageScanner(private val context: Context) {
                     val retriever = MediaMetadataRetriever()
                     try {
                         retriever.setDataSource(absPath)
-                        retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
-                            ?.takeIf { it.isNotBlank() }?.let { title = it }
-                        retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
-                            ?.takeIf { it.isNotBlank() }?.let { artist = it }
-                        retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
-                            ?.takeIf { it.isNotBlank() }?.let { album = it }
-                        retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                            ?.toLongOrNull()?.let { dur -> if (dur >= 5000L) durationMs = dur }
-                    } catch (_: Exception) {
+                        val hasAudio = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)
+                        if (hasAudio != null && hasAudio.equals("no", ignoreCase = true)) {
+                            isCorrupted = true
+                        } else {
+                            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+                                ?.takeIf { it.isNotBlank() }?.let { title = it }
+                            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+                                ?.takeIf { it.isNotBlank() }?.let { artist = it }
+                            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
+                                ?.takeIf { it.isNotBlank() }?.let { album = it }
+                            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                                ?.toLongOrNull()?.let { dur -> if (dur >= 5000L) durationMs = dur }
+                        }
+                    } catch (e: Exception) {
+                        // Нестандартные lossless-форматы (dsf/dff/wv/ape) могут не парситься MediaMetadataRetriever,
+                        // но стандартные mp3/m4a/flac/wav/ogg с ошибкой чтения считаем повреждёнными и пропускаем.
+                        if (ext in setOf("mp3", "m4a", "flac", "wav", "ogg", "aac", "opus")) {
+                            isCorrupted = true
+                            com.tohsoft.music.util.CrashLogger.logNonFatal(
+                                "StorageScanner",
+                                "Пропущен повреждённый аудиофайл: ${file.name}",
+                                e
+                            )
+                        }
                     } finally {
                         try { retriever.release() } catch (_: Exception) {}
+                    }
+
+                    if (isCorrupted) {
+                        skippedCorruptedCount++
+                        return@forEach
                     }
 
                     val isYandex = absPath.contains("Yandex", ignoreCase = true) ||
@@ -141,6 +170,15 @@ class StorageScanner(private val context: Context) {
                         isYandex -> "YandexMusic"
                         isUsb -> "ChanganUSB"
                         else -> file.parentFile?.name ?: "Music"
+                    }
+                    val formatLabel = when (ext) {
+                        "flac" -> "FLAC Lossless"
+                        "alac" -> "ALAC Lossless"
+                        "wav", "aiff", "aif" -> "PCM Lossless"
+                        "dsf", "dff" -> "DSD Hi-Res"
+                        "wv", "ape" -> "${ext.uppercase()} Lossless"
+                        "opus" -> "Opus HQ"
+                        else -> "320 kbps ${ext.uppercase()}"
                     }
 
                     discovered.add(
@@ -153,18 +191,24 @@ class StorageScanner(private val context: Context) {
                             contentUri = Uri.fromFile(file),
                             dataPath = absPath,
                             genre = if (isYandex) "Яндекс Музыка" else "Music",
+                            bitrate = formatLabel,
                             folder = folderLabel,
                             isBuiltIn = false
                         )
                     )
                     scannedPaths.add(absPath)
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                com.tohsoft.music.util.CrashLogger.logNonFatal(
+                    "StorageScanner",
+                    "Ошибка обхода директории ${rootDir.absolutePath}",
+                    e
+                )
             }
         }
 
         val synced = syncSongsToTrackDatabase(discovered)
-        return StorageScanOutput(discovered, scannedPaths, synced, permissionMode)
+        return StorageScanOutput(discovered, scannedPaths, synced, permissionMode, skippedCorruptedCount)
     }
 
     private fun syncSongsToTrackDatabase(songs: List<Song>): Int {

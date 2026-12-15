@@ -6,6 +6,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -28,6 +29,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -79,6 +81,7 @@ fun MainPlayerScreen(
     onDeletePlaylist: (String) -> Unit = {},
     onSelectPlaylist: (String?) -> Unit = {},
     onPlayPlaylist: (String) -> Unit = {},
+    onPlaySmartPlaylist: (String, String) -> Unit = { _, _ -> },
     onOpenFullPlayer: () -> Unit,
     onCloseFullPlayer: () -> Unit,
     onOpenQueueDrawer: () -> Unit = {},
@@ -86,8 +89,12 @@ fun MainPlayerScreen(
     onPlayFromQueue: (Int) -> Unit = {},
     onMoveQueueItem: (Int, Int) -> Unit = { _, _ -> },
     onRemoveQueueItem: (Int) -> Unit = {},
+    onRemoveQueueItems: (Set<Int>) -> Unit = {},
     onClearUpcomingQueue: () -> Unit = {},
     onSaveQueueAsPlaylist: (String, String, String) -> Unit = { _, _, _ -> },
+    onCyclePlaybackSpeed: () -> Unit = {},
+    onToggleSkipSilence: (Boolean) -> Unit = {},
+    onSaveBluetoothEqProfile: () -> Unit = {},
     onToggleLyricsView: () -> Unit = {},
     onRefreshLyricsOnline: () -> Unit = {},
     onSaveCustomLyrics: (String) -> Unit = {},
@@ -321,6 +328,7 @@ fun MainPlayerScreen(
                             onSelectPlaylist = onSelectPlaylist,
                             onOpenCreatePlaylist = onOpenCreatePlaylist,
                             onPlayPlaylist = onPlayPlaylist,
+                            onPlaySmartPlaylist = onPlaySmartPlaylist,
                             onDeletePlaylist = onDeletePlaylist,
                             onRemoveSongFromPlaylist = onRemoveSongFromPlaylist,
                             onSongClick = onSongClick
@@ -389,6 +397,8 @@ fun MainPlayerScreen(
                     playbackQueueSize = uiState.playbackQueue.size,
                     sleepTimerSecondsLeft = uiState.sleepTimerSecondsLeft,
                     sleepTimerEndOfTrack = uiState.sleepTimerEndOfTrack,
+                    playbackSpeed = uiState.playbackSpeed,
+                    skipSilenceEnabled = uiState.skipSilenceEnabled,
                     isLyricsViewOpen = uiState.isLyricsViewOpen,
                     lyricsLines = uiState.lyricsLines,
                     isLyricsSynced = uiState.isLyricsSynced,
@@ -410,6 +420,8 @@ fun MainPlayerScreen(
                     onSearchCover = onSearchCover,
                     onSleepTimerClick = onSleepTimerClick,
                     onOpenQueueClick = onOpenQueueDrawer,
+                    onCyclePlaybackSpeed = onCyclePlaybackSpeed,
+                    onToggleSkipSilence = onToggleSkipSilence,
                     onToggleLyricsView = onToggleLyricsView,
                     onRefreshLyricsOnline = onRefreshLyricsOnline,
                     onSaveCustomLyrics = onSaveCustomLyrics,
@@ -436,6 +448,7 @@ fun MainPlayerScreen(
                 onPlayAtIndex = onPlayFromQueue,
                 onMoveItem = onMoveQueueItem,
                 onRemoveItem = onRemoveQueueItem,
+                onRemoveItems = onRemoveQueueItems,
                 onClearUpcoming = onClearUpcomingQueue,
                 onSaveAsPlaylist = onSaveQueueAsPlaylist
             )
@@ -724,6 +737,9 @@ fun MainPlayerScreen(
                 hasBluetoothPermission = uiState.hasBluetoothPermission,
                 pairedDevices = uiState.pairedBluetoothDevices,
                 isConnecting = uiState.isConnectingBluetooth,
+                activeEqPreset = uiState.activeEqPreset,
+                savedDeviceEqPreset = uiState.savedBluetoothEqPreset,
+                onSaveEqProfileForDevice = onSaveBluetoothEqProfile,
                 onRequestPermission = onRequestBluetoothPermission,
                 onRefresh = onRefreshBluetooth,
                 onConnectDevice = onConnectBluetoothDevice,
@@ -952,7 +968,7 @@ fun TopTabsBar(
                             )
                         }
                     }
-                    items(accounts) { acc ->
+                    items(accounts, key = { it.id }) { acc ->
                         val isSelected = acc.id == activeAccountId
                         Surface(
                             shape = RoundedCornerShape(10.dp),
@@ -1170,7 +1186,7 @@ fun SongsTabContent(
                 .padding(horizontal = 12.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(genreChips) { genre ->
+            items(genreChips, key = { it }) { genre ->
                 val isSelected = (genre == activeGenreFilter) || (genre == "Drum & Bass" && activeGenreFilter.contains("Drum"))
                 Surface(
                     shape = RoundedCornerShape(16.dp),
@@ -1214,7 +1230,7 @@ fun SongsTabContent(
                         )
                     }
                 }
-                items(availableTags) { tag ->
+                items(availableTags, key = { it }) { tag ->
                     val isTagActive = activeTagFilter.equals(tag, ignoreCase = true)
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -1628,6 +1644,7 @@ fun BottomMiniPlayerBar(
         0f
     }
     val controlsEnabled = song != null || hasTracksAvailable
+    var horizontalDragTotal by remember { mutableStateOf(0f) }
 
     Surface(
         color = Color(0xFF0C142B),
@@ -1636,6 +1653,23 @@ fun BottomMiniPlayerBar(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
+            .pointerInput(controlsEnabled) {
+                if (!controlsEnabled) return@pointerInput
+                detectHorizontalDragGestures(
+                    onDragStart = { horizontalDragTotal = 0f },
+                    onDragCancel = { horizontalDragTotal = 0f },
+                    onHorizontalDrag = { _, dragAmount ->
+                        horizontalDragTotal += dragAmount
+                    },
+                    onDragEnd = {
+                        when {
+                            horizontalDragTotal <= -72f -> onNext()
+                            horizontalDragTotal >= 72f -> onPrev()
+                        }
+                        horizontalDragTotal = 0f
+                    }
+                )
+            }
             .clickable(onClick = onBarClick)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -1856,6 +1890,8 @@ fun FullPlayerScreen(
     playbackQueueSize: Int = 0,
     sleepTimerSecondsLeft: Int? = null,
     sleepTimerEndOfTrack: Boolean = false,
+    playbackSpeed: Float = 1.0f,
+    skipSilenceEnabled: Boolean = false,
     isLyricsViewOpen: Boolean = false,
     lyricsLines: List<com.tohsoft.music.util.LyricLine> = emptyList(),
     isLyricsSynced: Boolean = false,
@@ -1877,6 +1913,8 @@ fun FullPlayerScreen(
     onSearchCover: () -> Unit,
     onSleepTimerClick: () -> Unit,
     onOpenQueueClick: () -> Unit = {},
+    onCyclePlaybackSpeed: () -> Unit = {},
+    onToggleSkipSilence: (Boolean) -> Unit = {},
     onToggleLyricsView: () -> Unit = {},
     onRefreshLyricsOnline: () -> Unit = {},
     onSaveCustomLyrics: (String) -> Unit = {},
@@ -2364,6 +2402,26 @@ fun FullPlayerScreen(
                     fontSize = 9.sp,
                     fontWeight = if (sleepTimerBadge != null) FontWeight.Bold else FontWeight.Normal,
                     maxLines = 1
+                )
+            }
+            val speedLabel = com.tohsoft.music.util.PlaybackSpeedPolicy.formatSpeedLabel(playbackSpeed)
+            val isCustomSpeed = kotlin.math.abs(playbackSpeed - 1.0f) > 0.01f
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.clickable { onCyclePlaybackSpeed() }
+            ) {
+                Text(
+                    text = speedLabel,
+                    color = if (isCustomSpeed) ColorTurquoise else Color(0xFFE2E8F0),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = if (skipSilenceEnabled) "Тишина⏩" else "Скорость",
+                    color = if (skipSilenceEnabled) ColorTurquoise else ColorTextMuted,
+                    fontSize = 9.sp,
+                    fontWeight = if (skipSilenceEnabled) FontWeight.Bold else FontWeight.Normal,
+                    modifier = Modifier.clickable { onToggleSkipSilence(!skipSilenceEnabled) }
                 )
             }
             Column(
@@ -4305,7 +4363,7 @@ fun ThemePickerModal(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(themes) { (name, color) ->
+                items(themes, key = { it.first }) { (name, color) ->
                     Box(
                         modifier = Modifier
                             .aspectRatio(0.7f)
@@ -4497,7 +4555,7 @@ fun SongPropertiesModal(
                 Text("Пользовательские #теги:", color = Color(0xFF93C5FD), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 if (tagsState.isNotEmpty()) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(tagsState) { tag ->
+                        items(tagsState, key = { it }) { tag ->
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = Color(0x3338BDF8),
@@ -4551,7 +4609,7 @@ fun SongPropertiesModal(
                 }
 
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(quickSuggestedTags) { sTag ->
+                    items(quickSuggestedTags, key = { it }) { sTag ->
                         val exists = tagsState.any { it.equals(sTag, ignoreCase = true) }
                         if (!exists) {
                             Surface(
@@ -4746,7 +4804,7 @@ fun FoldersTabContent(
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                items(folderTracks) { song ->
+                items(folderTracks, key = { it.id }) { song ->
                     Surface(
                         color = Color(0xFF0F1A3B),
                         shape = RoundedCornerShape(12.dp),
@@ -4854,7 +4912,7 @@ fun FoldersTabContent(
 
             val folderKeys = folderMap.keys.toList().sortedBy { if (it == "YandexMusic") 0 else if (it == "ChanganUSB") 1 else 2 }
 
-            items(folderKeys) { fKey ->
+            items(folderKeys, key = { it }) { fKey ->
                 val tracks = folderMap[fKey] ?: emptyList()
                 val icon = when {
                     fKey.contains("Yandex", ignoreCase = true) -> "🟡"
@@ -4935,6 +4993,7 @@ fun PlaylistsTabContent(
     onSelectPlaylist: (String?) -> Unit,
     onOpenCreatePlaylist: () -> Unit,
     onPlayPlaylist: (String) -> Unit,
+    onPlaySmartPlaylist: (String, String) -> Unit = { _, _ -> },
     onDeletePlaylist: (String) -> Unit,
     onRemoveSongFromPlaylist: (String, Long) -> Unit,
     onSongClick: (Song) -> Unit
@@ -5055,7 +5114,7 @@ fun PlaylistsTabContent(
                     modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    items(visiblePlSongs) { song ->
+                    items(visiblePlSongs, key = { it.id }) { song ->
                         Surface(
                             color = Color(0xFF0F1A3B),
                             shape = RoundedCornerShape(12.dp),
@@ -5141,7 +5200,65 @@ fun PlaylistsTabContent(
                 }
             }
 
-            items(playlists) { pl ->
+            // Умные офлайн-плейлисты (локальная статистика Room без облака)
+            item(key = "smart_playlists_section") {
+                val smartPlaylists = remember(allSongs) {
+                    com.tohsoft.music.util.SmartPlaylistEngine.getDescriptors(allSongs)
+                }
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "✨ УМНЫЕ ОФЛАЙН-ПЛЕЙЛИСТЫ",
+                        color = Color(0xFF94A3B8),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(smartPlaylists, key = { it.first.id }) { (desc, tracks) ->
+                            Surface(
+                                color = Color(0xFF101C3B),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, Color(0x3300C996)),
+                                modifier = Modifier
+                                    .width(172.dp)
+                                    .clickable { onPlaySmartPlaylist(desc.id, desc.title) }
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(11.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(desc.icon, fontSize = 18.sp)
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = desc.title,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Text(
+                                        text = desc.subtitle,
+                                        color = ColorTurquoise,
+                                        fontSize = 10.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            items(playlists, key = { it.id }) { pl ->
                 val trackCount = pl.songIds.size
                 Surface(
                     color = Color(0xFF0F1A3B),
@@ -5358,7 +5475,7 @@ fun AddToPlaylistDialog(
                         modifier = Modifier.heightIn(max = 240.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        items(playlists) { pl ->
+                        items(playlists, key = { it.id }) { pl ->
                             val isAlreadyIn = pl.songIds.contains(song.id)
                             Surface(
                                 color = Color(0x22FFFFFF),
@@ -5540,7 +5657,7 @@ fun OnlineMusicSearchModal(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                items(popularChips) { chip ->
+                items(popularChips, key = { it }) { chip ->
                     val isSelected = searchQuery.equals(chip, ignoreCase = true)
                     Box(
                         modifier = Modifier
@@ -5608,7 +5725,7 @@ fun OnlineMusicSearchModal(
                     modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(searchResults) { track ->
+                    items(searchResults, key = { "${it.title}|${it.artist}|${it.coverUrl}" }) { track ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -5706,7 +5823,7 @@ fun OnlineMusicSearchModal(
                     modifier = Modifier.fillMaxWidth().heightIn(max = 300.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(presetOnlineTracks) { (info, urls) ->
+                    items(presetOnlineTracks, key = { it.first.first }) { (info, urls) ->
                         val (title, artist, genre) = info
                         val (streamUrl, coverUrl) = urls
                         Row(
@@ -5956,7 +6073,7 @@ fun StreamingAccountsModal(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(StreamingProvider.values().toList()) { prov ->
+                    items(StreamingProvider.values().toList(), key = { it.name }) { prov ->
                         val selected = selectedProvider == prov
                         Surface(
                             shape = RoundedCornerShape(12.dp),
@@ -6279,6 +6396,9 @@ fun BluetoothOutputModal(
     hasBluetoothPermission: Boolean,
     pairedDevices: List<BluetoothAudioDeviceInfo>,
     isConnecting: Boolean,
+    activeEqPreset: String = "Normal (Плоский)",
+    savedDeviceEqPreset: String? = null,
+    onSaveEqProfileForDevice: () -> Unit = {},
     onRequestPermission: () -> Unit,
     onRefresh: () -> Unit,
     onConnectDevice: (BluetoothAudioDeviceInfo) -> Unit,
@@ -6358,6 +6478,29 @@ fun BluetoothOutputModal(
                             color = Color(0xFF94A3B8),
                             fontSize = 11.sp
                         )
+                        if (isBluetoothActive) {
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = onSaveEqProfileForDevice,
+                                border = BorderStroke(1.dp, ColorTurquoise),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = if (savedDeviceEqPreset != null) {
+                                        "🎛️ Профиль EQ: «$savedDeviceEqPreset» (обновить на «$activeEqPreset»)"
+                                    } else {
+                                        "💾 Привязать EQ «$activeEqPreset» к этому устройству"
+                                    },
+                                    color = ColorTurquoise,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
                 }
 

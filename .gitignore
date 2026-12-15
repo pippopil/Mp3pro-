@@ -25,3 +25,5 @@ Thumbs.db
 # Non-Android preview/workspace scratch assets
 public/
 .aistudio/
+package.json
+

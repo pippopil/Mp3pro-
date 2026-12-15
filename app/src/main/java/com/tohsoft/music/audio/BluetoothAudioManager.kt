@@ -351,4 +351,45 @@ object BluetoothAudioManager {
             false
         }
     }
+
+    // --- Авто-профили эквалайзера по Bluetooth-устройству / автомагнитоле ---
+    private const val BT_EQ_PROFILES_PREFS = "mp3_pro_bt_eq_profiles"
+
+    fun normalizeDeviceProfileKey(deviceLabel: String?): String {
+        return deviceLabel
+            ?.trim()
+            ?.lowercase()
+            ?.replace(Regex("[^a-zа-я0-9._-]+"), "_")
+            ?.trim('_')
+            .orEmpty()
+    }
+
+    fun saveEqPresetForDevice(context: Context, deviceLabel: String, presetName: String) {
+        val key = normalizeDeviceProfileKey(deviceLabel)
+        if (key.isBlank() || presetName.isBlank()) return
+        context.applicationContext
+            .getSharedPreferences(BT_EQ_PROFILES_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString("preset_$key", presetName.trim())
+            .apply()
+    }
+
+    fun getSavedEqPresetForDevice(context: Context, deviceLabel: String?): String? {
+        val key = normalizeDeviceProfileKey(deviceLabel)
+        if (key.isBlank()) return null
+        return context.applicationContext
+            .getSharedPreferences(BT_EQ_PROFILES_PREFS, Context.MODE_PRIVATE)
+            .getString("preset_$key", null)
+            ?.takeIf { it.isNotBlank() }
+    }
+
+    fun removeEqPresetForDevice(context: Context, deviceLabel: String) {
+        val key = normalizeDeviceProfileKey(deviceLabel)
+        if (key.isBlank()) return
+        context.applicationContext
+            .getSharedPreferences(BT_EQ_PROFILES_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .remove("preset_$key")
+            .apply()
+    }
 }

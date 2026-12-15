@@ -87,7 +87,8 @@
         android:supportsRtl="true"
         android:extractNativeLibs="true"
         android:requestLegacyExternalStorage="true"
-        android:usesCleartextTraffic="true"
+        android:usesCleartextTraffic="false"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
 
         <!-- FileProvider для установки скачанных APK обновлений и передачи краш-логов -->
