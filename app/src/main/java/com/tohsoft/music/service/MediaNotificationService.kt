@@ -4,6 +4,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.Uri
@@ -20,7 +21,12 @@ import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.LibraryResult
@@ -31,11 +37,16 @@ import androidx.media3.session.SessionResult
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.tohsoft.music.BuildConfig
 import com.tohsoft.music.MainActivity
 import com.tohsoft.music.R
+import com.tohsoft.music.audio.AudiophileDSPProcessor
+import com.tohsoft.music.audio.EqualizerManager
+import com.tohsoft.music.audio.StreamCacheManager
 import com.tohsoft.music.data.model.Song
 import com.tohsoft.music.data.model.UserPlaylist
 import com.tohsoft.music.data.streaming.StreamingAccount
+import com.tohsoft.music.util.PlaybackSpeedPolicy
 
 class MediaNotificationService : MediaLibraryService() {
 
@@ -49,15 +60,22 @@ class MediaNotificationService : MediaLibraryService() {
         fun onPlaySongFromAuto(songId: Long, contextType: String?, contextId: String?) {}
     }
 
+    private val audiophileDspProcessor = AudiophileDSPProcessor()
+    private var ownedExoPlayer: ExoPlayer? = null
     private var mediaSession: MediaLibrarySession? = null
-    private var internalFallbackPlayer: ExoPlayer? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    private val ownedPlayerListener = object : Player.Listener {
+        override fun onAudioSessionIdChanged(audioSessionId: Int) {
+            publishAudioSessionExtras(audioSessionId)
+        }
+    }
 
     companion object {
         const val CHANNEL_ID = "mp3_pro_media_session_channel"
         const val NOTIFICATION_ID = 1002
-        const val ACTION_START_FOREGROUND = "com.tohsoft.music.ACTION_START_MEDIA_SESSION"
-        const val COMMAND_CLOSE_PLAYER = "com.tohsoft.music.COMMAND_CLOSE_PLAYER"
+        const val ACTION_START_FOREGROUND = MediaSessionContract.ACTION_START_FOREGROUND
+        const val COMMAND_CLOSE_PLAYER = MediaSessionContract.COMMAND_CLOSE_PLAYER
 
         // Идентификаторы узлов дерева каталога Android Auto
         const val ROOT_ID = "mp3pro_root"
@@ -109,10 +127,6 @@ class MediaNotificationService : MediaLibraryService() {
             groupItemsByGenre(songs) { it.genre }
 
         @Volatile
-        var sharedExoPlayer: ExoPlayer? = null
-            private set
-
-        @Volatile
         var mediaCallbacks: MediaCallbacks? = null
 
         @Volatile
@@ -132,16 +146,6 @@ class MediaNotificationService : MediaLibraryService() {
 
         @Volatile
         private var lastAutoContextId: String? = null
-
-        fun attachPlayer(player: ExoPlayer) {
-            sharedExoPlayer = player
-        }
-
-        fun detachPlayer(player: ExoPlayer) {
-            if (sharedExoPlayer === player) {
-                sharedExoPlayer = null
-            }
-        }
 
         /**
          * Синхронизирует каталог треков, плейлистов и аккаунтов с Android Auto MediaLibrarySession.
@@ -174,6 +178,137 @@ class MediaNotificationService : MediaLibraryService() {
         }
     }
 
+    private fun createOwnedExoPlayer(): ExoPlayer {
+        val isLegacyCarAudioHal = BuildConfig.IS_CAR_EDITION || Build.VERSION.SDK_INT <= Build.VERSION_CODES.P
+        val useFloatAudioOutput = !isLegacyCarAudioHal && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+
+        val renderersFactory = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): AudioSink {
+                // На Android 9 и автомобильных ГУ (Car Edition) используем PCM 16-bit и отключаем
+                // AudioTrack PlaybackParams: многие автомобильные Audio HAL открывают PCM_FLOAT без звука
+                // или падают на setPlaybackParams() при старте трека.
+                return DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(useFloatAudioOutput)
+                    .setEnableAudioTrackPlaybackParams(if (isLegacyCarAudioHal) false else enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(arrayOf(audiophileDspProcessor))
+                    .build()
+            }
+        }.apply {
+            setEnableAudioFloatOutput(useFloatAudioOutput)
+            // Автоматический откат с проблемного аппаратного OMX-декодера ГУ (Allwinner/Rockchip/MTK) на программный
+            setEnableDecoderFallback(true)
+        }
+
+        val streamLoadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                if (BuildConfig.IS_CAR_EDITION) 15_000 else 30_000,
+                if (BuildConfig.IS_CAR_EDITION) 45_000 else 120_000,
+                1_500,
+                3_000
+            )
+            .apply {
+                if (BuildConfig.IS_CAR_EDITION) {
+                    // Ограничиваем буфер в RAM до 4 МБ на автомобильных ГУ с малым объёмом памяти
+                    setTargetBufferBytes(4 * 1024 * 1024)
+                    setPrioritizeTimeOverSizeThresholds(false)
+                } else {
+                    setPrioritizeTimeOverSizeThresholds(true)
+                }
+            }
+            .build()
+
+        return ExoPlayer.Builder(this, renderersFactory)
+            .setMediaSourceFactory(
+                DefaultMediaSourceFactory(StreamCacheManager.buildCacheDataSourceFactory(this))
+            )
+            .setLoadControl(streamLoadControl)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                    .setUsage(C.USAGE_MEDIA)
+                    .build(),
+                false // Audio Focus управляется с учётом режима Навигатора (Ducking / Pause)
+            )
+            .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .build()
+            .apply {
+                // Gapless-воспроизведение между треками альбома
+                pauseAtEndOfMediaItems = false
+            }
+    }
+
+    private fun applyInitialAudioPreferences(player: ExoPlayer) {
+        try {
+            val prefs = getSharedPreferences("mp3_player_pro_prefs", Context.MODE_PRIVATE)
+            val savedEqEnabled = prefs.getBoolean(GlobalEqualizerService.KEY_EQ_ENABLED, true)
+            val savedEqPreset = prefs.getString(GlobalEqualizerService.KEY_EQ_PRESET, null)
+                ?: if (BuildConfig.IS_CAR_EDITION) "Car Audio Punch (Для авто)" else "Harman Target 2024"
+            val defaultPresetObj = EqualizerManager.PRESETS.firstOrNull { it.name == savedEqPreset }
+            val savedBands = prefs.getString(GlobalEqualizerService.KEY_EQ_BANDS, null)
+                ?.split(",")
+                ?.mapNotNull { it.trim().toIntOrNull() }
+                ?.takeIf { it.size == DspSessionConfig.BAND_COUNT }
+                ?: defaultPresetObj?.bands
+                ?: DspSessionConfig.DEFAULT_BANDS_DB
+            val savedBass = prefs.getInt(GlobalEqualizerService.KEY_EQ_BASS, GlobalEqualizerService.DEFAULT_BASS_BOOST_PERCENT)
+            val savedTreble = prefs.getInt(GlobalEqualizerService.KEY_EQ_TREBLE, defaultPresetObj?.treble ?: 35)
+            val savedVirt = prefs.getInt(GlobalEqualizerService.KEY_EQ_VIRTUALIZER, defaultPresetObj?.virtualizer ?: 15)
+            val savedPreamp = prefs.getFloat(GlobalEqualizerService.KEY_EQ_PREAMP, defaultPresetObj?.preampDb ?: 0.0f)
+
+            applyDspConfig(
+                DspSessionConfig(
+                    isEqEnabled = savedEqEnabled,
+                    isLimiterEnabled = true,
+                    isParametricMode = false,
+                    preampDb = savedPreamp,
+                    bandsDb = savedBands,
+                    bassBoostPercent = savedBass,
+                    treblePercent = savedTreble,
+                    crossfeedEnabled = savedVirt >= 25
+                )
+            )
+
+            val savedSpeed = PlaybackSpeedPolicy.clampSpeed(prefs.getFloat("playbackSpeed", 1.0f))
+            val savedSkipSilence = prefs.getBoolean("skipSilenceEnabled", false)
+            player.setPlaybackSpeed(savedSpeed)
+            player.skipSilenceEnabled = savedSkipSilence
+        } catch (_: Throwable) {}
+    }
+
+    private fun applyDspConfig(rawConfig: DspSessionConfig) {
+        val cfg = rawConfig.sanitized()
+        audiophileDspProcessor.setEnabled(cfg.isEqEnabled)
+        audiophileDspProcessor.setLimiterEnabled(cfg.isLimiterEnabled)
+        audiophileDspProcessor.setParametricMode(cfg.isParametricMode)
+        audiophileDspProcessor.setPreampDb(cfg.preampDb)
+        audiophileDspProcessor.setAllBandsDb(cfg.bandsDb)
+        audiophileDspProcessor.setAllBandsParametric(cfg.bandFreqsHz, cfg.bandQFactors)
+        audiophileDspProcessor.setBassShelfFromPercent(cfg.bassBoostPercent)
+        audiophileDspProcessor.setTrebleShelfFromPercent(cfg.treblePercent)
+        audiophileDspProcessor.setCrossfeedEnabled(cfg.crossfeedEnabled)
+    }
+
+    private fun publishAudioSessionExtras(audioSessionId: Int) {
+        if (audioSessionId == C.AUDIO_SESSION_ID_UNSET || audioSessionId <= 0) return
+        val session = mediaSession ?: return
+        try {
+            val extras = Bundle().apply {
+                putInt(MediaSessionContract.EXTRA_AUDIO_SESSION_ID, audioSessionId)
+            }
+            session.setSessionExtras(extras)
+        } catch (_: Throwable) {}
+    }
+
+    private fun isInternalUiControllerRequest(): Boolean {
+        val hints = mediaSession?.controllerForCurrentRequest?.connectionHints ?: return false
+        return hints.getBoolean(MediaSessionContract.EXTRA_IS_INTERNAL_UI_CONTROLLER, false)
+    }
+
     override fun onCreate() {
         super.onCreate()
         activeInstance = this
@@ -183,7 +318,7 @@ class MediaNotificationService : MediaLibraryService() {
             .setChannelId(CHANNEL_ID)
             .setNotificationId(NOTIFICATION_ID)
             .build()
-        val smallIconRes = if (com.tohsoft.music.BuildConfig.IS_CAR_EDITION || Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+        val smallIconRes = if (BuildConfig.IS_CAR_EDITION || Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
             android.R.drawable.ic_media_play
         } else {
             R.drawable.ic_launcher_foreground
@@ -191,17 +326,11 @@ class MediaNotificationService : MediaLibraryService() {
         notificationProvider.setSmallIcon(smallIconRes)
         setMediaNotificationProvider(notificationProvider)
 
-        val basePlayer: Player = sharedExoPlayer ?: ExoPlayer.Builder(this)
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-                    .setUsage(C.USAGE_MEDIA)
-                    .build(),
-                true
-            )
-            .setHandleAudioBecomingNoisy(true)
-            .build()
-            .also { internalFallbackPlayer = it }
+        val basePlayer = createOwnedExoPlayer().also { player ->
+            ownedExoPlayer = player
+            applyInitialAudioPreferences(player)
+            player.addListener(ownedPlayerListener)
+        }
 
         val bridgedPlayer = object : ForwardingPlayer(basePlayer) {
             override fun getAvailableCommands(): Player.Commands {
@@ -218,6 +347,9 @@ class MediaNotificationService : MediaLibraryService() {
                         Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
                         Player.COMMAND_SEEK_TO_PREVIOUS,
                         Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                        Player.COMMAND_SET_SPEED_AND_PITCH,
+                        Player.COMMAND_SET_VOLUME,
+                        Player.COMMAND_GET_VOLUME,
                         Player.COMMAND_GET_CURRENT_MEDIA_ITEM,
                         Player.COMMAND_GET_METADATA
                     )
@@ -236,6 +368,9 @@ class MediaNotificationService : MediaLibraryService() {
                     Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
                     Player.COMMAND_SEEK_TO_PREVIOUS,
                     Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                    Player.COMMAND_SET_SPEED_AND_PITCH,
+                    Player.COMMAND_SET_VOLUME,
+                    Player.COMMAND_GET_VOLUME,
                     Player.COMMAND_GET_CURRENT_MEDIA_ITEM,
                     Player.COMMAND_GET_METADATA -> true
                     else -> super.isCommandAvailable(command)
@@ -244,38 +379,63 @@ class MediaNotificationService : MediaLibraryService() {
 
             override fun play() {
                 val cb = mediaCallbacks
-                if (cb != null) cb.onPlay() else super.play()
+                if (MediaSessionContract.shouldDelegateToExternalCallbacks(isInternalUiControllerRequest(), cb != null)) {
+                    cb?.onPlay()
+                } else {
+                    super.play()
+                }
             }
 
             override fun pause() {
                 val cb = mediaCallbacks
-                if (cb != null) cb.onPause() else super.pause()
+                if (MediaSessionContract.shouldDelegateToExternalCallbacks(isInternalUiControllerRequest(), cb != null)) {
+                    cb?.onPause()
+                } else {
+                    super.pause()
+                }
             }
 
             override fun seekToNext() {
                 val cb = mediaCallbacks
-                if (cb != null) cb.onNext() else super.seekToNext()
+                if (MediaSessionContract.shouldDelegateToExternalCallbacks(isInternalUiControllerRequest(), cb != null)) {
+                    cb?.onNext()
+                } else {
+                    super.seekToNext()
+                }
             }
 
             override fun seekToNextMediaItem() {
                 val cb = mediaCallbacks
-                if (cb != null) cb.onNext() else super.seekToNextMediaItem()
+                if (MediaSessionContract.shouldDelegateToExternalCallbacks(isInternalUiControllerRequest(), cb != null)) {
+                    cb?.onNext()
+                } else {
+                    super.seekToNextMediaItem()
+                }
             }
 
             override fun seekToPrevious() {
                 val cb = mediaCallbacks
-                if (cb != null) cb.onPrev() else super.seekToPrevious()
+                if (MediaSessionContract.shouldDelegateToExternalCallbacks(isInternalUiControllerRequest(), cb != null)) {
+                    cb?.onPrev()
+                } else {
+                    super.seekToPrevious()
+                }
             }
 
             override fun seekToPreviousMediaItem() {
                 val cb = mediaCallbacks
-                if (cb != null) cb.onPrev() else super.seekToPreviousMediaItem()
+                if (MediaSessionContract.shouldDelegateToExternalCallbacks(isInternalUiControllerRequest(), cb != null)) {
+                    cb?.onPrev()
+                } else {
+                    super.seekToPreviousMediaItem()
+                }
             }
 
             override fun setMediaItem(mediaItem: MediaItem) {
                 val sid = mediaItem.mediaId.removePrefix(PREFIX_SONG).toLongOrNull()
-                if (sid != null && mediaCallbacks != null) {
-                    mediaCallbacks?.onPlaySongFromAuto(sid, lastAutoContextType, lastAutoContextId)
+                val cb = mediaCallbacks
+                if (sid != null && MediaSessionContract.shouldDelegateToExternalCallbacks(isInternalUiControllerRequest(), cb != null)) {
+                    cb?.onPlaySongFromAuto(sid, lastAutoContextType, lastAutoContextId)
                     return
                 }
                 super.setMediaItem(mediaItem)
@@ -283,8 +443,9 @@ class MediaNotificationService : MediaLibraryService() {
 
             override fun setMediaItems(mediaItems: MutableList<MediaItem>, resetPosition: Boolean) {
                 val sid = mediaItems.firstOrNull()?.mediaId?.removePrefix(PREFIX_SONG)?.toLongOrNull()
-                if (sid != null && mediaCallbacks != null) {
-                    mediaCallbacks?.onPlaySongFromAuto(sid, lastAutoContextType, lastAutoContextId)
+                val cb = mediaCallbacks
+                if (sid != null && MediaSessionContract.shouldDelegateToExternalCallbacks(isInternalUiControllerRequest(), cb != null)) {
+                    cb?.onPlaySongFromAuto(sid, lastAutoContextType, lastAutoContextId)
                     return
                 }
                 super.setMediaItems(mediaItems, resetPosition)
@@ -293,8 +454,9 @@ class MediaNotificationService : MediaLibraryService() {
             override fun setMediaItems(mediaItems: MutableList<MediaItem>, startIndex: Int, startPositionMs: Long) {
                 val target = mediaItems.getOrNull(startIndex.coerceAtLeast(0)) ?: mediaItems.firstOrNull()
                 val sid = target?.mediaId?.removePrefix(PREFIX_SONG)?.toLongOrNull()
-                if (sid != null && mediaCallbacks != null) {
-                    mediaCallbacks?.onPlaySongFromAuto(sid, lastAutoContextType, lastAutoContextId)
+                val cb = mediaCallbacks
+                if (sid != null && MediaSessionContract.shouldDelegateToExternalCallbacks(isInternalUiControllerRequest(), cb != null)) {
+                    cb?.onPlaySongFromAuto(sid, lastAutoContextType, lastAutoContextId)
                     return
                 }
                 super.setMediaItems(mediaItems, startIndex, startPositionMs)
@@ -322,6 +484,8 @@ class MediaNotificationService : MediaLibraryService() {
             .setCustomLayout(listOf(closeButton))
             .build()
 
+        publishAudioSessionExtras(basePlayer.audioSessionId)
+
         // Сигнализируем координатору запуска ГУ, что MediaLibrarySession полностью установлена
         com.tohsoft.music.util.CarStartupCoordinator.markServiceMediaSessionReady()
     }
@@ -334,6 +498,31 @@ class MediaNotificationService : MediaLibraryService() {
         // Немедленный синхронный перевод службы в Foreground на Android 8–15,
         // чтобы исключить ForegroundServiceDidNotStartInTimeException через ~10-30 секунд после startForegroundService()
         promoteToForegroundImmediately()
+
+        when (intent?.action) {
+            MediaSessionContract.ACTION_SERVICE_WIDGET_PLAY_PAUSE -> {
+                val cb = mediaCallbacks
+                if (cb != null) {
+                    cb.onTogglePlayPause()
+                } else {
+                    ownedExoPlayer?.let { p ->
+                        if (p.isPlaying) p.pause() else if (p.mediaItemCount > 0) p.play()
+                    }
+                }
+                return START_STICKY
+            }
+            MediaSessionContract.ACTION_SERVICE_WIDGET_NEXT -> {
+                val cb = mediaCallbacks
+                if (cb != null) cb.onNext() else ownedExoPlayer?.seekToNextMediaItem()
+                return START_STICKY
+            }
+            MediaSessionContract.ACTION_SERVICE_WIDGET_PREV -> {
+                val cb = mediaCallbacks
+                if (cb != null) cb.onPrev() else ownedExoPlayer?.seekToPreviousMediaItem()
+                return START_STICKY
+            }
+        }
+
         return try {
             super.onStartCommand(intent, flags, startId)
         } catch (_: Throwable) {
@@ -345,7 +534,7 @@ class MediaNotificationService : MediaLibraryService() {
         // На автомобильных ГУ с Android 9 (API 28) кастомный SystemUI часто падает при обновлении
         // тяжёлого Media3 MediaStyle-уведомления с CommandButton и DataSourceBitmapLoader.
         // Используем лёгкое безопасное foreground-уведомление вместо MediaStyle на Car/API<=28.
-        if (com.tohsoft.music.BuildConfig.IS_CAR_EDITION || Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+        if (BuildConfig.IS_CAR_EDITION || Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
             promoteToForegroundImmediately()
             return
         }
@@ -358,7 +547,7 @@ class MediaNotificationService : MediaLibraryService() {
 
     private fun promoteToForegroundImmediately() {
         createNotificationChannel()
-        val player = sharedExoPlayer
+        val player = ownedExoPlayer
         val meta = player?.currentMediaItem?.mediaMetadata
         val title = meta?.title?.toString()?.takeIf { it.isNotBlank() } ?: "MP3 Player Pro"
         val artist = meta?.artist?.toString()?.takeIf { it.isNotBlank() } ?: "Фоновое воспроизведение"
@@ -371,7 +560,7 @@ class MediaNotificationService : MediaLibraryService() {
             openIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        val smallIconRes = if (com.tohsoft.music.BuildConfig.IS_CAR_EDITION || Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+        val smallIconRes = if (BuildConfig.IS_CAR_EDITION || Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
             android.R.drawable.ic_media_play
         } else {
             R.drawable.ic_launcher_foreground
@@ -398,7 +587,7 @@ class MediaNotificationService : MediaLibraryService() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        val player = mediaSession?.player
+        val player = ownedExoPlayer
         if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
             stopSelf()
         }
@@ -414,15 +603,18 @@ class MediaNotificationService : MediaLibraryService() {
             release()
             mediaSession = null
         }
-        internalFallbackPlayer?.release()
-        internalFallbackPlayer = null
+        ownedExoPlayer?.run {
+            removeListener(ownedPlayerListener)
+            release()
+        }
+        ownedExoPlayer = null
         super.onDestroy()
     }
 
     private fun shutdownFromNotification() {
         try {
-            sharedExoPlayer?.pause()
-            sharedExoPlayer?.stop()
+            ownedExoPlayer?.pause()
+            ownedExoPlayer?.stop()
         } catch (_: Exception) {}
         try {
             startService(
@@ -520,12 +712,13 @@ class MediaNotificationService : MediaLibraryService() {
             session: MediaSession,
             controller: MediaSession.ControllerInfo
         ): MediaSession.ConnectionResult {
-            val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
+            val sessionCommandsBuilder = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
                 .buildUpon()
-                .add(SessionCommand(COMMAND_CLOSE_PLAYER, Bundle.EMPTY))
-                .build()
+            MediaSessionContract.ALL_CUSTOM_COMMAND_ACTIONS.forEach { action ->
+                sessionCommandsBuilder.add(SessionCommand(action, Bundle.EMPTY))
+            }
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
-                .setAvailableSessionCommands(sessionCommands)
+                .setAvailableSessionCommands(sessionCommandsBuilder.build())
                 .build()
         }
 
@@ -895,11 +1088,31 @@ class MediaNotificationService : MediaLibraryService() {
             customCommand: SessionCommand,
             args: Bundle
         ): ListenableFuture<SessionResult> {
-            if (customCommand.customAction == COMMAND_CLOSE_PLAYER) {
-                shutdownFromNotification()
-                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            return when (customCommand.customAction) {
+                MediaSessionContract.COMMAND_CLOSE_PLAYER -> {
+                    shutdownFromNotification()
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                MediaSessionContract.COMMAND_APPLY_DSP_CONFIG -> {
+                    applyDspConfig(DspSessionConfig.fromBundle(args))
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                MediaSessionContract.COMMAND_SET_SKIP_SILENCE -> {
+                    val enabled = args.getBoolean(MediaSessionContract.EXTRA_SKIP_SILENCE_ENABLED, false)
+                    try {
+                        ownedExoPlayer?.skipSilenceEnabled = enabled
+                    } catch (_: Throwable) {}
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                MediaSessionContract.COMMAND_GET_AUDIO_SESSION_ID -> {
+                    val sessionId = ownedExoPlayer?.audioSessionId ?: C.AUDIO_SESSION_ID_UNSET
+                    val extras = Bundle().apply {
+                        putInt(MediaSessionContract.EXTRA_AUDIO_SESSION_ID, sessionId)
+                    }
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, extras))
+                }
+                else -> super.onCustomCommand(session, controller, customCommand, args)
             }
-            return super.onCustomCommand(session, controller, customCommand, args)
         }
 
         override fun onMediaButtonEvent(
@@ -917,28 +1130,39 @@ class MediaNotificationService : MediaLibraryService() {
                 if (keyEvent != null && keyEvent.action == KeyEvent.ACTION_DOWN) {
                     when (keyEvent.keyCode) {
                         KeyEvent.KEYCODE_MEDIA_NEXT -> {
-                            mediaCallbacks?.onNext()
+                            val cb = mediaCallbacks
+                            if (cb != null) cb.onNext() else ownedExoPlayer?.seekToNextMediaItem()
                             return true
                         }
                         KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
-                            mediaCallbacks?.onPrev()
+                            val cb = mediaCallbacks
+                            if (cb != null) cb.onPrev() else ownedExoPlayer?.seekToPreviousMediaItem()
                             return true
                         }
                         KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                            mediaCallbacks?.onTogglePlayPause()
+                            val cb = mediaCallbacks
+                            if (cb != null) {
+                                cb.onTogglePlayPause()
+                            } else {
+                                ownedExoPlayer?.let { p ->
+                                    if (p.isPlaying) p.pause() else if (p.mediaItemCount > 0) p.play()
+                                }
+                            }
                             return true
                         }
                         KeyEvent.KEYCODE_MEDIA_PLAY -> {
-                            mediaCallbacks?.onPlay()
+                            val cb = mediaCallbacks
+                            if (cb != null) cb.onPlay() else ownedExoPlayer?.play()
                             return true
                         }
                         KeyEvent.KEYCODE_MEDIA_PAUSE -> {
-                            mediaCallbacks?.onPause()
+                            val cb = mediaCallbacks
+                            if (cb != null) cb.onPause() else ownedExoPlayer?.pause()
                             return true
                         }
                         KeyEvent.KEYCODE_MEDIA_STOP -> {
                             val cb = mediaCallbacks
-                            if (cb != null) cb.onPause() else sharedExoPlayer?.pause()
+                            if (cb != null) cb.onPause() else ownedExoPlayer?.pause()
                             return true
                         }
                     }

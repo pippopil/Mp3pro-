@@ -2,8 +2,11 @@ package com.tohsoft.music.service
 
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
+import android.app.ActivityOptions
+import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -16,14 +19,20 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
 import com.tohsoft.music.MainActivity
 
 /**
@@ -39,7 +48,8 @@ class DynamicIslandOverlayService : Service() {
     private var windowManager: WindowManager? = null
     private var overlayLayout: View? = null
     private var frogAnimator: ObjectAnimator? = null
-    private var observedPlayer: Player? = null
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var observedController: MediaController? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var isScreenInteractive: Boolean = true
     private var lastKnownIsPlaying: Boolean = false
@@ -131,21 +141,40 @@ class DynamicIslandOverlayService : Service() {
     }
 
     private fun attachPlayerObserver() {
-        val player = MediaNotificationService.sharedExoPlayer ?: return
-        if (observedPlayer === player) return
-        detachPlayerObserver()
-        observedPlayer = player
+        if (controllerFuture != null || observedController != null) return
         try {
-            player.addListener(playerListener)
-            syncFromMediaMetadata(player.currentMediaItem?.mediaMetadata ?: player.mediaMetadata)
-        } catch (_: Exception) {}
+            val token = SessionToken(this, ComponentName(this, MediaNotificationService::class.java))
+            val future = MediaController.Builder(this, token).buildAsync()
+            controllerFuture = future
+            future.addListener({
+                if (controllerFuture !== future) {
+                    MediaController.releaseFuture(future)
+                    return@addListener
+                }
+                try {
+                    val controller = future.get()
+                    observedController = controller
+                    controller.addListener(playerListener)
+                    syncFromMediaMetadata(controller.currentMediaItem?.mediaMetadata ?: controller.mediaMetadata)
+                    updatePlaybackAnimation(controller.isPlaying)
+                } catch (_: Throwable) {
+                    detachPlayerObserver()
+                }
+            }, ContextCompat.getMainExecutor(this))
+        } catch (_: Throwable) {}
     }
 
     private fun detachPlayerObserver() {
         try {
-            observedPlayer?.removeListener(playerListener)
-        } catch (_: Exception) {}
-        observedPlayer = null
+            observedController?.removeListener(playerListener)
+        } catch (_: Throwable) {}
+        observedController = null
+        controllerFuture?.let { future ->
+            try {
+                MediaController.releaseFuture(future)
+            } catch (_: Throwable) {}
+        }
+        controllerFuture = null
     }
 
     private fun syncFromMediaMetadata(meta: MediaMetadata?) {
@@ -172,6 +201,41 @@ class DynamicIslandOverlayService : Service() {
                 if (anim.isRunning && !anim.isPaused) anim.pause()
             }
         } catch (_: Exception) {}
+    }
+
+    private fun openMainApp() {
+        val launchIntent = Intent(this, MainActivity::class.java).apply {
+            action = Intent.ACTION_MAIN
+            addCategory(Intent.CATEGORY_LAUNCHER)
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED or
+                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+            )
+        }
+        val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        try {
+            val pendingIntent = PendingIntent.getActivity(this, REQUEST_CODE_OPEN_APP, launchIntent, piFlags)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val options = ActivityOptions.makeBasic()
+                    .setPendingIntentBackgroundActivityStartMode(
+                        ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                    )
+                    .toBundle()
+                pendingIntent.send(this, 0, null, null, null, null, options)
+            } else {
+                pendingIntent.send()
+            }
+        } catch (_: Throwable) {
+            try {
+                startActivity(launchIntent)
+            } catch (_: Throwable) {}
+        }
     }
 
     private fun showOrUpdateOverlay(title: String, artist: String) {
@@ -211,14 +275,18 @@ class DynamicIslandOverlayService : Service() {
             WindowManager.LayoutParams.WRAP_CONTENT,
             layoutFlag,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             x = savedX
             y = savedY
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
         }
+
+        val touchSlopPx = maxOf(ViewConfiguration.get(this).scaledTouchSlop, dp(10f))
 
         val rootLayout = FrameLayout(this).apply {
             setPadding(dp(4f), dp(2f), dp(4f), dp(2f))
@@ -227,6 +295,8 @@ class DynamicIslandOverlayService : Service() {
         val pillLayout = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = false
             setPadding(dp(10f), dp(5f), dp(10f), dp(5f))
 
             background = GradientDrawable().apply {
@@ -236,15 +306,12 @@ class DynamicIslandOverlayService : Service() {
                 setStroke(dp(1.2f), Color.parseColor("#10B981"))
             }
 
-            // Нажатие разворачивает плеер
+            // Нажатие гарантированно разворачивает плеер поверх любого открытого приложения
             setOnClickListener {
-                val launchIntent = Intent(context, MainActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                }
-                context.startActivity(launchIntent)
+                openMainApp()
             }
 
-            // Возможность перетаскивания островка по экрану с сохранением позиции
+            // Перетаскивание островка с сохранением позиции и достаточным порогом, чтобы обычный тап не терялся
             var initialX = 0
             var initialY = 0
             var initialTouchX = 0f
@@ -252,40 +319,43 @@ class DynamicIslandOverlayService : Service() {
             var isDragging = false
 
             setOnTouchListener { v, event ->
-                when (event.action) {
-                    android.view.MotionEvent.ACTION_DOWN -> {
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
                         initialX = params.x
                         initialY = params.y
                         initialTouchX = event.rawX
                         initialTouchY = event.rawY
                         isDragging = false
-                        false
+                        true
                     }
-                    android.view.MotionEvent.ACTION_MOVE -> {
+                    MotionEvent.ACTION_MOVE -> {
                         val dx = (event.rawX - initialTouchX).toInt()
                         val dy = (event.rawY - initialTouchY).toInt()
-                        if (Math.abs(dx) > dp(4f) || Math.abs(dy) > dp(4f)) {
+                        if (isDragging || Math.abs(dx) > touchSlopPx || Math.abs(dy) > touchSlopPx) {
                             isDragging = true
                             params.x = (initialX + dx).coerceIn(-maxOffsetX, maxOffsetX)
                             params.y = (initialY + dy).coerceIn(0, maxOffsetY)
                             try {
-                                windowManager?.updateViewLayout(overlayLayout, params)
-                            } catch (ignored: Exception) {}
-                            true
-                        } else false
+                                windowManager?.updateViewLayout(overlayLayout ?: rootLayout, params)
+                            } catch (_: Exception) {}
+                        }
+                        true
                     }
-                    android.view.MotionEvent.ACTION_UP -> {
+                    MotionEvent.ACTION_UP -> {
                         if (isDragging) {
-                            // Сохраняем положение островка в SharedPreferences, чтобы оно никогда не сбрасывалось
+                            isDragging = false
                             islandPrefs.edit()
                                 .putInt("island_x", params.x)
                                 .putInt("island_y", params.y)
                                 .apply()
-                            true
                         } else {
                             v.performClick()
-                            false
                         }
+                        true
+                    }
+                    MotionEvent.ACTION_CANCEL -> {
+                        isDragging = false
+                        true
                     }
                     else -> false
                 }
@@ -297,6 +367,8 @@ class DynamicIslandOverlayService : Service() {
             text = "🐸"
             textSize = 17f
             tag = "island_frog"
+            isClickable = false
+            isFocusable = false
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -316,6 +388,8 @@ class DynamicIslandOverlayService : Service() {
         // Блок названия трека и исполнителя
         val textContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            isClickable = false
+            isFocusable = false
             layoutParams = LinearLayout.LayoutParams(dp(96f), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 marginEnd = dp(6f)
             }
@@ -324,6 +398,8 @@ class DynamicIslandOverlayService : Service() {
         val titleTv = TextView(this).apply {
             text = title
             tag = "island_title"
+            isClickable = false
+            isFocusable = false
             setTextColor(Color.WHITE)
             textSize = 10.5f
             typeface = android.graphics.Typeface.DEFAULT_BOLD
@@ -337,6 +413,8 @@ class DynamicIslandOverlayService : Service() {
         val hintTv = TextView(this).apply {
             text = if (artist.isNotBlank()) artist else "MP3 Player Pro"
             tag = "island_artist"
+            isClickable = false
+            isFocusable = false
             setTextColor(Color.parseColor("#10B981"))
             textSize = 8.5f
             isSingleLine = true
@@ -347,6 +425,8 @@ class DynamicIslandOverlayService : Service() {
 
         val noteTv = TextView(this).apply {
             text = "♪ ♫"
+            isClickable = false
+            isFocusable = false
             setTextColor(Color.parseColor("#10B981"))
             textSize = 11f
             typeface = android.graphics.Typeface.DEFAULT_BOLD
@@ -400,6 +480,7 @@ class DynamicIslandOverlayService : Service() {
         const val EXTRA_TITLE = "extra_title"
         const val EXTRA_ARTIST = "extra_artist"
         const val EXTRA_IS_PLAYING = "extra_is_playing"
+        private const val REQUEST_CODE_OPEN_APP = 7701
 
         @Volatile
         var isShowing: Boolean = false

@@ -9,12 +9,14 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.widget.RemoteViews
 import com.tohsoft.music.MainActivity
 import com.tohsoft.music.R
 import com.tohsoft.music.data.model.Song
 import com.tohsoft.music.service.MediaNotificationService
+import com.tohsoft.music.service.MediaSessionContract
 import java.io.File
 import java.util.concurrent.Executors
 
@@ -335,14 +337,24 @@ class PlayerWidgetProvider : AppWidgetProvider() {
                 }
                 return
             }
-            val player = MediaNotificationService.sharedExoPlayer
-            if (player != null) {
-                when (action) {
-                    ACTION_WIDGET_PLAY_PAUSE -> if (player.isPlaying) player.pause() else player.play()
-                    ACTION_WIDGET_NEXT -> player.seekToNextMediaItem()
-                    ACTION_WIDGET_PREV -> player.seekToPreviousMediaItem()
+            val serviceAction = when (action) {
+                ACTION_WIDGET_PLAY_PAUSE -> MediaSessionContract.ACTION_SERVICE_WIDGET_PLAY_PAUSE
+                ACTION_WIDGET_NEXT -> MediaSessionContract.ACTION_SERVICE_WIDGET_NEXT
+                ACTION_WIDGET_PREV -> MediaSessionContract.ACTION_SERVICE_WIDGET_PREV
+                else -> null
+            }
+            if (serviceAction != null) {
+                val serviceIntent = Intent(context.applicationContext, MediaNotificationService::class.java).apply {
+                    this.action = serviceAction
                 }
-                return
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        context.applicationContext.startForegroundService(serviceIntent)
+                    } else {
+                        context.applicationContext.startService(serviceIntent)
+                    }
+                    return
+                } catch (_: Throwable) {}
             }
             val launchIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP

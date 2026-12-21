@@ -1,4 +1,4 @@
-name: Build & Dual Release MP3 Player Pro
+name: Android CI & Tag-Only Release
 
 on:
   pull_request:
@@ -12,36 +12,32 @@ on:
       - '!v*-car'
   workflow_dispatch:
     inputs:
-      version_name:
-        description: 'Версия для двойного релиза (напр. 1.1.3)'
-        required: true
-        default: '1.1.3'
+      release_tag:
+        description: 'Тег для ручной публикации релиза (формат vX.Y.Z, например v1.1.3). Оставьте пустым для CI-проверки без релиза.'
+        required: false
+        default: ''
       is_prerelease:
-        description: 'Пометить как предрелиз?'
-        type: boolean
-        default: false
-      force_republish:
-        description: 'Переопубликовать существующий тег (только вручную)?'
+        description: 'Пометить релиз как предрелиз (pre-release)?'
         type: boolean
         default: false
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref == 'refs/heads/main' || github.event_name == 'pull_request' }}
+  group: android-ci-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' }}
 
 jobs:
-  build:
-    name: Build Standard & Car Releases
+  ci:
+    name: CI · Unit Tests & Debug APK Check
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
 
     steps:
       - name: 📥 Checkout repository
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: ☕ Set up JDK 17
         uses: actions/setup-java@v5
@@ -52,7 +48,7 @@ jobs:
       - name: 🐘 Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: 🔑 Ensure Gradle wrapper is ready
+      - name: 🔑 Prepare Gradle wrapper
         run: |
           rm -f local.properties
           if [ ! -f ./gradlew ] || [ ! -f ./gradle/wrapper/gradle-wrapper.jar ]; then
@@ -60,54 +56,85 @@ jobs:
           fi
           chmod +x ./gradlew
 
-      - name: 🏷️ Determine Version & Release Eligibility
-        id: version_step
+      - name: 🧪 Run Unit Tests (Standard + Car)
+        run: ./gradlew testStandardDebugUnitTest testCarDebugUnitTest --stacktrace
+
+      - name: 🔨 Verify Debug Builds (Standard + Car)
+        run: ./gradlew assembleStandardDebug assembleCarDebug --stacktrace
+
+      - name: 📦 Upload CI Debug APKs
+        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-debug-apks-${{ github.sha }}
+          retention-days: 14
+          path: |
+            app/build/outputs/apk/standard/debug/app-standard-debug.apk
+            app/build/outputs/apk/car/debug/app-car-debug.apk
+
+  release:
+    name: Release · Signed Standard & Car APKs (v* tags only)
+    needs: ci
+    if: >-
+      (startsWith(github.ref, 'refs/tags/v') && !endsWith(github.ref, '-car')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: 📥 Checkout tagged commit
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 🏷️ Validate Tag & Resolve Semantic Version
+        id: tag_meta
         run: |
-          if [ -n "${{ github.event.inputs.version_name }}" ]; then
-            VER="${{ github.event.inputs.version_name }}"
-          elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
-            VER="${GITHUB_REF#refs/tags/v}"
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            RELEASE_TAG="${GITHUB_REF#refs/tags/}"
           else
-            VER=$(grep -oE 'defaultVersionName\s*=\s*"[^"]+"' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)"/\1/')
-            VER="${VER:-1.1.3}"
+            RELEASE_TAG="${{ inputs.release_tag }}"
           fi
-          VER="${VER%-car}"
+
+          if [[ ! "$RELEASE_TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?)$ ]] || [[ "$RELEASE_TAG" == *-car ]]; then
+            echo "::error::Invalid release tag '$RELEASE_TAG'. Expected format vX.Y.Z (e.g. v1.1.3) without -car suffix."
+            exit 1
+          fi
+
+          VERSION_NAME="${BASH_REMATCH[1]}"
           IS_PRE="false"
-          if [[ "$VER" == *beta* ]] || [[ "$VER" == *alpha* ]] || [[ "$VER" == *rc* ]] || [[ "${{ github.event.inputs.is_prerelease }}" == "true" ]]; then
+          if [[ "$VERSION_NAME" == *beta* ]] || [[ "$VERSION_NAME" == *alpha* ]] || [[ "$VERSION_NAME" == *rc* ]] || [[ "${{ inputs.is_prerelease }}" == "true" ]]; then
             IS_PRE="true"
           fi
+
           BUILD_DATE_UTC=$(date -u +"%Y-%m-%d %H:%M UTC")
           SHORT_SHA="${GITHUB_SHA::7}"
 
-          TAG_EXISTS="false"
-          if git rev-parse -q --verify "refs/tags/v${VER}" >/dev/null; then
-            TAG_EXISTS="true"
-          fi
+          echo "RELEASE_TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
+          echo "CAR_RELEASE_TAG=${RELEASE_TAG}-car" >> "$GITHUB_ENV"
+          echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+          echo "IS_PRERELEASE=$IS_PRE" >> "$GITHUB_ENV"
+          echo "BUILD_DATE_UTC=$BUILD_DATE_UTC" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=$SHORT_SHA" >> "$GITHUB_ENV"
+          echo "Resolved release tag=$RELEASE_TAG version=$VERSION_NAME prerelease=$IS_PRE commit=$SHORT_SHA"
 
-          SHOULD_PUBLISH="false"
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            SHOULD_PUBLISH="false"
-          elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
-            SHOULD_PUBLISH="true"
-          elif [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            if [ "$TAG_EXISTS" = "false" ] || [ "${{ github.event.inputs.force_republish }}" = "true" ]; then
-              SHOULD_PUBLISH="true"
-            fi
-          elif [ "${{ github.ref }}" = "refs/heads/main" ]; then
-            # Авто-публикация нового релиза при синхронизации с main, когда версия в app/build.gradle.kts повышена
-            # (не перезаписываем force-push'ем уже опубликованные старые теги при обычных WIP-коммитах)
-            if [ "$TAG_EXISTS" = "false" ]; then
-              SHOULD_PUBLISH="true"
-            fi
-          fi
+      - name: ☕ Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
 
-          echo "VERSION_NAME=$VER" >> $GITHUB_ENV
-          echo "IS_PRERELEASE=$IS_PRE" >> $GITHUB_ENV
-          echo "BUILD_DATE_UTC=$BUILD_DATE_UTC" >> $GITHUB_ENV
-          echo "SHORT_SHA=$SHORT_SHA" >> $GITHUB_ENV
-          echo "TAG_EXISTS=$TAG_EXISTS" >> $GITHUB_ENV
-          echo "IS_RELEASE_RUN=$SHOULD_PUBLISH" >> $GITHUB_ENV
-          echo "Determined version: $VER (tag_exists=$TAG_EXISTS, publish=$SHOULD_PUBLISH, prerelease=$IS_PRE, sha=$SHORT_SHA)"
+      - name: 🐘 Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: 🔑 Prepare Gradle wrapper
+        run: |
+          rm -f local.properties
+          if [ ! -f ./gradlew ] || [ ! -f ./gradle/wrapper/gradle-wrapper.jar ]; then
+            gradle wrapper --gradle-version 8.7
+          fi
+          chmod +x ./gradlew
 
       - name: 🔐 Decode Permanent Release Keystore
         env:
@@ -116,44 +143,42 @@ jobs:
           KEY_STORE_PASSWORD_SECRET: ${{ secrets.KEY_STORE_PASSWORD }}
           KEY_PASSWORD_SECRET: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -n "$SIGNING_KEY_B64" ] && [ -n "$KEY_ALIAS_SECRET" ] && [ -n "$KEY_STORE_PASSWORD_SECRET" ] && [ -n "$KEY_PASSWORD_SECRET" ]; then
-            KS_FILE="$RUNNER_TEMP/mp3playerpro-release.keystore"
-            printf '%s' "$SIGNING_KEY_B64" | tr -d '\n\r ' | base64 -d > "$KS_FILE"
-            echo "RELEASE_KEYSTORE_PATH=$KS_FILE" >> $GITHUB_ENV
-            echo "HAS_RELEASE_KEYSTORE=true" >> $GITHUB_ENV
-            echo "Permanent release keystore decoded successfully ($(wc -c < "$KS_FILE") bytes)"
-          elif [ "${{ env.IS_RELEASE_RUN }}" = "true" ]; then
-            echo "::error::Permanent release keystore secrets (SIGNING_KEY, KEY_ALIAS, KEY_STORE_PASSWORD, KEY_PASSWORD) are required for tag/release builds!"
+          if [ -z "$SIGNING_KEY_B64" ] || [ -z "$KEY_ALIAS_SECRET" ] || [ -z "$KEY_STORE_PASSWORD_SECRET" ] || [ -z "$KEY_PASSWORD_SECRET" ]; then
+            echo "::error::Permanent release keystore secrets (SIGNING_KEY, KEY_ALIAS, KEY_STORE_PASSWORD, KEY_PASSWORD) are required for tag releases!"
             exit 1
-          else
-            echo "HAS_RELEASE_KEYSTORE=false" >> $GITHUB_ENV
-            echo "CI verification run without release publishing (debug signing allowed for build check only)"
           fi
+          KS_FILE="$RUNNER_TEMP/mp3playerpro-release.keystore"
+          printf '%s' "$SIGNING_KEY_B64" | tr -d '\n\r ' | base64 -d > "$KS_FILE"
+          chmod 600 "$KS_FILE"
+          echo "RELEASE_KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
+          echo "Permanent release keystore decoded ($(wc -c < "$KS_FILE") bytes)"
 
-      - name: 🧪 Run Unit Tests (Standard + Car)
-        run: ./gradlew testStandardDebugUnitTest testCarDebugUnitTest --stacktrace
-
-      - name: 📱 Build Standard Edition (APK & AAB, targetSdk 34)
+      - name: 📱 Build Signed Standard Edition (APK & AAB, targetSdk 34)
         env:
           VERSION_NAME: ${{ env.VERSION_NAME }}
-          REQUIRE_RELEASE_SIGNING: ${{ env.IS_RELEASE_RUN }}
+          REQUIRE_RELEASE_SIGNING: 'true'
           RELEASE_KEYSTORE_PATH: ${{ env.RELEASE_KEYSTORE_PATH }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: ./gradlew assembleStandardRelease bundleStandardRelease --stacktrace
 
-      - name: 🚗 Build Car Head Unit Edition (APK, targetSdk 28)
+      - name: 🚗 Build Signed Car Head Unit Edition (APK, targetSdk 28)
         env:
           VERSION_NAME: ${{ env.VERSION_NAME }}
-          REQUIRE_RELEASE_SIGNING: ${{ env.IS_RELEASE_RUN }}
+          REQUIRE_RELEASE_SIGNING: 'true'
           RELEASE_KEYSTORE_PATH: ${{ env.RELEASE_KEYSTORE_PATH }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: ./gradlew assembleCarRelease --stacktrace
 
-      - name: 📦 Collect Standard & Car Artifacts
+      - name: 📦 Collect, Align, Sign (v1+v2 Clean) & Verify Release APKs
+        env:
+          RELEASE_KEYSTORE_PATH: ${{ env.RELEASE_KEYSTORE_PATH }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           mkdir -p release-standard release-car
           cp app/build/outputs/apk/standard/release/*.apk release-standard/MP3PlayerPro.apk
@@ -162,51 +187,27 @@ jobs:
           fi
           cp app/build/outputs/apk/car/release/*.apk release-car/MP3PlayerPro-Car.apk
 
-      - name: 🔍 Align, Sign (v1+v2 Clean) & Verify Both APKs
-        env:
-          RELEASE_KEYSTORE_PATH: ${{ env.RELEASE_KEYSTORE_PATH }}
-          HAS_RELEASE_KEYSTORE: ${{ env.HAS_RELEASE_KEYSTORE }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
           SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           BUILD_TOOLS=$(ls -d "$SDK_DIR/build-tools/"* | sort -V | tail -n 1)
-          echo "Using build-tools: $BUILD_TOOLS"
+          echo "Using Android build-tools: $BUILD_TOOLS"
+
           sign_and_verify() {
             local APK="$1"
             local MAX_SDK="$2"
             echo "=== Aligning, signing & verifying $APK (maxSdk=${MAX_SDK:-latest}) ==="
             "$BUILD_TOOLS/zipalign" -f -p 4 "$APK" "${APK}.aligned"
             mv "${APK}.aligned" "$APK"
-            if [ "$HAS_RELEASE_KEYSTORE" = "true" ] && [ -f "$RELEASE_KEYSTORE_PATH" ]; then
-              "$BUILD_TOOLS/apksigner" sign \
-                --ks "$RELEASE_KEYSTORE_PATH" \
-                --ks-pass "env:KEY_STORE_PASSWORD" \
-                --ks-key-alias "$KEY_ALIAS" \
-                --key-pass "env:KEY_PASSWORD" \
-                --v1-signing-enabled true \
-                --v2-signing-enabled true \
-                --v3-signing-enabled false \
-                --v4-signing-enabled false \
-                --min-sdk-version 21 \
-                "$APK"
-            elif [ "${{ env.IS_RELEASE_RUN }}" = "true" ]; then
-              echo "::error::Refusing to sign release APK without permanent release keystore!"
-              exit 1
-            elif [ -f "./debug.keystore" ]; then
-              "$BUILD_TOOLS/apksigner" sign \
-                --ks "./debug.keystore" \
-                --ks-pass pass:android \
-                --ks-key-alias androiddebugkey \
-                --key-pass pass:android \
-                --v1-signing-enabled true \
-                --v2-signing-enabled true \
-                --v3-signing-enabled false \
-                --v4-signing-enabled false \
-                --min-sdk-version 21 \
-                "$APK"
-            fi
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks "$RELEASE_KEYSTORE_PATH" \
+              --ks-pass "env:KEY_STORE_PASSWORD" \
+              --ks-key-alias "$KEY_ALIAS" \
+              --key-pass "env:KEY_PASSWORD" \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled false \
+              --v4-signing-enabled false \
+              --min-sdk-version 21 \
+              "$APK"
             if [ -n "$MAX_SDK" ]; then
               "$BUILD_TOOLS/apksigner" verify --verbose --print-certs --min-sdk-version 21 --max-sdk-version "$MAX_SDK" "$APK"
             else
@@ -214,96 +215,68 @@ jobs:
             fi
             "$BUILD_TOOLS/aapt2" dump badging "$APK" | head -n 5
           }
+
           sign_and_verify "release-standard/MP3PlayerPro.apk" ""
           sign_and_verify "release-car/MP3PlayerPro-Car.apk" "28"
-          rm -f "$RELEASE_KEYSTORE_PATH"
 
-      - name: 🚀 Upload Standard Artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: MP3PlayerPro-Standard-v${{ env.VERSION_NAME }}
-          path: release-standard/*
+          (cd release-standard && sha256sum * > SHA256SUMS-standard.txt)
+          (cd release-car && sha256sum * > SHA256SUMS-car.txt)
 
-      - name: 🚀 Upload Car Artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: MP3PlayerPro-Car-v${{ env.VERSION_NAME }}
-          path: release-car/*
-
-      - name: ℹ️ Release Skip Notice (Existing Tag)
-        if: env.IS_RELEASE_RUN != 'true' && github.ref == 'refs/heads/main'
+      - name: 🧹 Shred Temporary Keystore
+        if: always()
         run: |
-          echo "::notice::Тег v${VERSION_NAME} уже опубликован. Чтобы создать новый релиз, увеличьте defaultVersionName в app/build.gradle.kts (или запустите workflow_dispatch с force_republish=true)."
-
-      - name: 🏷️ Create Immutable Release Tags
-        if: env.IS_RELEASE_RUN == 'true' && !startsWith(github.ref, 'refs/tags/v')
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if [ "${{ env.TAG_EXISTS }}" = "true" ] && [ "${{ github.event.inputs.force_republish }}" = "true" ]; then
-            git tag -f "v${{ env.VERSION_NAME }}" "${{ github.sha }}"
-            git tag -f "v${{ env.VERSION_NAME }}-car" "${{ github.sha }}"
-            git push origin -f "refs/tags/v${{ env.VERSION_NAME }}" "refs/tags/v${{ env.VERSION_NAME }}-car"
-          else
-            git tag "v${{ env.VERSION_NAME }}" "${{ github.sha }}"
-            git tag "v${{ env.VERSION_NAME }}-car" "${{ github.sha }}"
-            git push origin "refs/tags/v${{ env.VERSION_NAME }}" "refs/tags/v${{ env.VERSION_NAME }}-car"
+          if [ -n "${RELEASE_KEYSTORE_PATH:-}" ] && [ -f "$RELEASE_KEYSTORE_PATH" ]; then
+            rm -f "$RELEASE_KEYSTORE_PATH"
           fi
 
-      - name: 📱🚗 Publish Combined Latest GitHub Release (Standard + Car HU)
-        uses: softprops/action-gh-release@v2
-        if: env.IS_RELEASE_RUN == 'true'
+      - name: 🚀 Upload Signed Release Artifacts
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: v${{ env.VERSION_NAME }}
+          name: MP3PlayerPro-Release-${{ env.RELEASE_TAG }}
+          retention-days: 90
+          path: |
+            release-standard/*
+            release-car/*
+
+      - name: 📱🚗 Publish Combined GitHub Release (${{ env.RELEASE_TAG }})
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
           target_commitish: ${{ github.sha }}
-          name: MP3 Player Pro v${{ env.VERSION_NAME }} (Standard + Car HU)
+          name: MP3 Player Pro ${{ env.RELEASE_TAG }} (Standard + Car HU)
           draft: false
           prerelease: ${{ env.IS_PRERELEASE == 'true' }}
-          make_latest: true
+          make_latest: ${{ env.IS_PRERELEASE != 'true' }}
+          generate_release_notes: true
           files: |
             release-standard/*
             release-car/*
           body: |
-            ### 🎵 MP3 Player Pro v${{ env.VERSION_NAME }} — Обе версии (Смартфон + Автомобильное ГУ)
+            ### 🎵 MP3 Player Pro ${{ env.RELEASE_TAG }} — Standard + Car Head Unit
 
-            Обе сборки собраны из коммита `${{ env.SHORT_SHA }}` (${{ env.BUILD_DATE_UTC }}) и подписаны постоянным release-ключом (v1+v2).
+            Сборка выполнена строго по тегу `${{ env.RELEASE_TAG }}` (коммит `${{ env.SHORT_SHA }}`, ${{ env.BUILD_DATE_UTC }}) и подписана постоянным release-ключом (чистая подпись v1+v2).
 
-            #### 📦 Какой файл скачивать:
+            #### 📦 Файлы релиза:
             * 🚗 **`MP3PlayerPro-Car.apk`** — **для автомобильного ГУ** (`Android 5.1–9.0+`, нативный `targetSdk 28`, кэш **32 / 64 / 128 МБ**, обход конфликта эквалайзеров включён по умолчанию)
             * 📱 **`MP3PlayerPro.apk`** — **для смартфонов и планшетов** (`Android 9–15`, `targetSdk 34`, кэш **64 МБ – 2 ГБ**)
             * 📦 **`MP3PlayerPro.aab`** — подписанный пакет для Google Play / RuStore
+            * 🔐 **`SHA256SUMS-*.txt`** — контрольные суммы SHA-256
 
-            #### ✨ Новое в релизе v${{ env.VERSION_NAME }}:
-            * **Виджет рабочего стола 4×1 / 4×2** с адаптивной раскладкой, обложкой и прогрессом трека.
-            * **Скачивание произвольных плейлистов Яндекс Музыки целиком** по ссылке (`music.yandex.ru/users/.../playlists/...` и UUID) с понятной диагностикой истечения токена.
-            * **Android Auto — 6 категорий** (добавлены «Альбомы» и «Жанры» с обложками и поиском).
-            * **Умные офлайн-плейлисты** («Топ любимых», «Недавно слушали», «Забытые треки») на базе локальной Room БД без облака.
-            * **Скорость воспроизведения (0.5x–2.5x) и пропуск тишины** для подкастов и аудиокниг, а также **профили EQ по Bluetooth-устройствам**.
-            * **Поиск и групповое удаление в очереди**, свайпы влево/вправо на мини-плеере, стабильные ключи во всех списках Compose.
-            * **Усиление надёжности и безопасности**: убран `allowMainThreadQueries()` из Room, добавлен `networkSecurityConfig` (HTTPS по умолчанию), валидация входящих Broadcast-событий, отмена `snapshotIoScope` в `onCleared()`, защита сканера от битых файлов + поддержка Hi-Res форматов (`ALAC`, `AIFF`, `DSF`, `WV`, `APE`).
-
-      - name: 🚗 Publish Dedicated Car Head Unit GitHub Release
+      - name: 🚗 Publish Companion Car Head Unit Release (${{ env.CAR_RELEASE_TAG }})
         uses: softprops/action-gh-release@v2
-        if: env.IS_RELEASE_RUN == 'true'
         with:
-          tag_name: v${{ env.VERSION_NAME }}-car
+          tag_name: ${{ env.CAR_RELEASE_TAG }}
           target_commitish: ${{ github.sha }}
-          name: MP3 Player Pro Car v${{ env.VERSION_NAME }}
+          name: MP3 Player Pro Car ${{ env.RELEASE_TAG }}
           draft: false
           prerelease: ${{ env.IS_PRERELEASE == 'true' }}
           make_latest: false
           files: release-car/*
           body: |
-            ### 🚗 MP3 Player Pro Car v${{ env.VERSION_NAME }} (Для автомобильного ГУ)
+            ### 🚗 MP3 Player Pro Car ${{ env.RELEASE_TAG }} (Для автомобильного ГУ)
 
-            Специальная сборка для автомобильных головных устройств (**Android 5.1–9.0+**, нативный `targetSdk 28`, коммит `${{ env.SHORT_SHA }}`, ${{ env.BUILD_DATE_UTC }}, постоянный release-ключ, чистая подпись v1+v2).
+            Специальная сборка для автомобильных головных устройств (**Android 5.1–9.0+**, нативный `targetSdk 28`, тег `${{ env.RELEASE_TAG }}`, коммит `${{ env.SHORT_SHA }}`, ${{ env.BUILD_DATE_UTC }}, постоянный release-ключ v1+v2).
 
             #### 📦 Файл для установки:
             * **`MP3PlayerPro-Car.apk`**
-
-            #### ✨ Особенности и новинки сборки для ГУ:
-            * **Виджет рабочего стола 4×1 / 4×2**, **Android Auto (6 категорий с Альбомами и Жанрами)** и **скачивание плейлистов Яндекса целиком**.
-            * **Профили EQ по Bluetooth-устройствам**, **умные офлайн-плейлисты** и **управление скоростью (0.5x–2.5x) + пропуск тишины**.
-            * **Room БД без блокировки главного потока** — плавная прокрутка и отсутствие фризов на слабых ГУ.
-            * **Обход конфликта эквалайзеров включён по умолчанию** + автоматический режим совместимости для современных ГУ Android 10+.
-            * **Поэтапный запуск для ГУ** с трекингом стадий инициализации и компактный кэш **32 / 64 / 128 МБ**.
+            * **`SHA256SUMS-car.txt`**

@@ -22,7 +22,7 @@ data class EqPreset(
     val name: String,
     val category: String,
     val bands: List<Int>, // 10 bands in dB: [-15..15]
-    val bassBoost: Int = 20, // 0..100%
+    val bassBoost: Int = 15, // 0..100%
     val virtualizer: Int = 15, // 0..100%
     val reverb: Short = PresetReverb.PRESET_NONE,
     val treble: Int = 30,
@@ -92,7 +92,7 @@ class EqualizerManager(
             EqPreset(
                 "Harman Target 2024", "Студия",
                 listOf(6, 5, 3, 0, 0, 1, 2, 4, 3, 2),
-                45, 20, PresetReverb.PRESET_SMALLROOM, 35, -0.5f,
+                15, 20, PresetReverb.PRESET_SMALLROOM, 35, -0.5f,
                 listOf(
                     EqParametricBand(1, 80, 5.5f, 0.85f, "#EF4444"),
                     EqParametricBand(2, 300, -1.0f, 1.20f, "#EAB308"),

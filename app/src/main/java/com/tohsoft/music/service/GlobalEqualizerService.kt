@@ -47,6 +47,7 @@ class GlobalEqualizerService : Service() {
 
         const val PREFS_NAME = "mp3_player_pro_prefs"
         const val KEY_GLOBAL_EQ_FOR_EXTERNAL = "globalEqForExternalApps"
+        const val DEFAULT_BASS_BOOST_PERCENT = 15
         const val KEY_EQ_ENABLED = "eq_enabled"
         const val KEY_EQ_PRESET = "eq_preset"
         const val KEY_EQ_BANDS = "eq_bands_csv"
@@ -56,6 +57,8 @@ class GlobalEqualizerService : Service() {
         const val KEY_EQ_LOUDNESS = "eq_loudness_mb"
         const val KEY_EQ_REVERB = "eq_reverb_preset"
         const val KEY_EQ_PREAMP = "eq_preamp_db"
+        const val KEY_AUTO_EQ_ENABLED = "eq_auto_enabled"
+        const val KEY_USER_CUSTOMIZED_BASS = "eq_user_customized_bass"
 
         const val ACTION_START_GLOBAL = "com.tohsoft.music.ACTION_START_GLOBAL_EQ"
         const val ACTION_STOP_GLOBAL = "com.tohsoft.music.ACTION_STOP_GLOBAL_EQ"
@@ -391,7 +394,7 @@ class GlobalEqualizerService : Service() {
             ?.mapNotNull { it.trim().toIntOrNull() }
             ?.takeIf { it.size == 10 }
             ?: listOf(0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-        val bass = prefs.getInt(KEY_EQ_BASS, 35)
+        val bass = prefs.getInt(KEY_EQ_BASS, DEFAULT_BASS_BOOST_PERCENT)
         val treble = prefs.getInt(KEY_EQ_TREBLE, 35)
         val virt = prefs.getInt(KEY_EQ_VIRTUALIZER, 15)
         val loudness = prefs.getInt(KEY_EQ_LOUDNESS, 0)

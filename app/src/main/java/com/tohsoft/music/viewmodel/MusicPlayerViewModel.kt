@@ -1,6 +1,7 @@
 package com.tohsoft.music.viewmodel
 
 import android.app.Application
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -12,20 +13,19 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Environment
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
-import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.exoplayer.DefaultRenderersFactory
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.audio.AudioSink
-import androidx.media3.exoplayer.audio.DefaultAudioSink
-import com.tohsoft.music.audio.AudiophileDSPProcessor
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
 import com.tohsoft.music.audio.BluetoothAudioDeviceInfo
 import com.tohsoft.music.audio.BluetoothAudioManager
 import com.tohsoft.music.audio.EqualizerManager
@@ -43,9 +43,11 @@ import com.tohsoft.music.data.update.AppUpdateInfo
 import com.tohsoft.music.data.update.AppUpdateManager
 import com.tohsoft.music.data.yandex.YandexMusicRepository
 import com.tohsoft.music.BuildConfig
+import com.tohsoft.music.service.DspSessionConfig
 import com.tohsoft.music.service.DynamicIslandOverlayService
 import com.tohsoft.music.service.GlobalEqualizerService
 import com.tohsoft.music.service.MediaNotificationService
+import com.tohsoft.music.service.MediaSessionContract
 import com.tohsoft.music.ui.components.CoverStyle
 import com.tohsoft.music.util.CrashLogger
 import java.io.File
@@ -131,15 +133,15 @@ data class PlayerUiState(
     val isEqualizerOpen: Boolean = false,
     val isEqEnabled: Boolean = true,
     val isParametricMode: Boolean = false,
-    val isAutoEqEnabled: Boolean = true,
+    val isAutoEqEnabled: Boolean = false,
     val eqPreampDb: Float = 0.0f,
     val isLimiterEnabled: Boolean = true,
     val trebleLevel: Int = 35,
-    val activeEqPreset: String = "Normal (Плоский)",
+    val activeEqPreset: String = "Harman Target 2024",
     val eqBands: List<Int> = listOf(0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
     val eqBandFreqsHz: List<Int> = listOf(31, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000),
     val eqBandQFactors: List<Float> = listOf(0.70f, 1.41f, 1.41f, 1.41f, 1.41f, 1.41f, 1.41f, 1.41f, 1.41f, 0.70f),
-    val bassBoost: Int = 25,
+    val bassBoost: Int = com.tohsoft.music.util.EqBassPolicy.DEFAULT_BASS_PERCENT,
     val virtualizer: Int = 15,
     val loudnessGain: Int = 0,
     val reverbPreset: Short = 0,
@@ -277,7 +279,30 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private var consecutiveStreamSkipCount: Int = 0
     private val onlineStreamSchemes = setOf("yandex", "vk", "soundcloud", "streamquery", "http", "https")
     private val settingsBackupManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { SettingsBackupManager(application) }
-    private val audiophileDspProcessor = AudiophileDSPProcessor()
+
+    // Стандартный клиент Media3 MediaController, подключаемый к MediaNotificationService (MediaLibraryService)
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var mediaController: MediaController? = null
+    private val pendingControllerActions = ArrayDeque<(MediaController) -> Unit>()
+    private var currentAudioSessionId: Int = C.AUDIO_SESSION_ID_UNSET
+    @Volatile private var isViewModelCleared: Boolean = false
+
+    private val isPlayerPlayingNow: Boolean
+        get() = mediaController?.isPlaying == true
+
+    private val currentPlayerState: Int
+        get() = mediaController?.playbackState ?: Player.STATE_IDLE
+
+    private val currentPlayerPositionMs: Long
+        get() = mediaController?.currentPosition?.coerceAtLeast(0L)
+            ?: _uiState.value.currentPositionMs.coerceAtLeast(0L)
+
+    private val currentPlayerDurationMs: Long
+        get() = mediaController?.duration?.coerceAtLeast(0L)
+            ?: _uiState.value.durationMs.coerceAtLeast(0L)
+
+    private val currentPlayerVolume: Float
+        get() = mediaController?.volume ?: originalExoVolume
 
     // Явное управление Audio Focus для голосовых подсказок навигатора (приглушение / пауза)
     private val audioManager = application.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -291,38 +316,40 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
                 val mode = _uiState.value.navAudioFocusMode
                 if (mode == "pause") {
-                    if (exoPlayer.isPlaying) {
+                    if (isPlayerPlayingNow) {
                         pausedByAudioFocus = true
-                        exoPlayer.pause()
+                        withController { it.pause() }
                     }
                 } else {
                     isDuckedByNavigator = true
-                    exoPlayer.volume = 0.22f
+                    withController { it.volume = 0.22f }
                 }
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                if (exoPlayer.isPlaying) {
+                if (isPlayerPlayingNow) {
                     pausedByAudioFocus = true
-                    exoPlayer.pause()
+                    withController { it.pause() }
                 }
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
                 hasAudioFocus = true
                 if (isDuckedByNavigator) {
                     isDuckedByNavigator = false
-                    exoPlayer.volume = 1.0f
+                    withController { it.volume = 1.0f }
                 }
                 if (pausedByAudioFocus) {
                     pausedByAudioFocus = false
-                    exoPlayer.volume = 1.0f
-                    exoPlayer.play()
+                    withController {
+                        it.volume = 1.0f
+                        it.play()
+                    }
                 }
             }
             AudioManager.AUDIOFOCUS_LOSS -> {
                 hasAudioFocus = false
                 pausedByAudioFocus = false
                 isDuckedByNavigator = false
-                exoPlayer.pause()
+                withController(enqueueIfDisconnected = false) { it.pause() }
             }
         }
     }
@@ -372,73 +399,6 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         isDuckedByNavigator = false
     }
 
-    private val isLegacyCarAudioHal: Boolean =
-        BuildConfig.IS_CAR_EDITION || android.os.Build.VERSION.SDK_INT <= android.os.Build.VERSION_CODES.P
-
-    private val useFloatAudioOutput: Boolean =
-        !isLegacyCarAudioHal && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q
-
-    private val renderersFactory: DefaultRenderersFactory = object : DefaultRenderersFactory(application) {
-        override fun buildAudioSink(
-            context: Context,
-            enableFloatOutput: Boolean,
-            enableAudioTrackPlaybackParams: Boolean
-        ): AudioSink {
-            // На Android 9 и автомобильных ГУ (Car Edition) используем PCM 16-bit и отключаем
-            // AudioTrack PlaybackParams: многие автомобильные Audio HAL открывают PCM_FLOAT без звука
-            // или падают на setPlaybackParams() при старте трека
-            return DefaultAudioSink.Builder(context)
-                .setEnableFloatOutput(useFloatAudioOutput)
-                .setEnableAudioTrackPlaybackParams(if (isLegacyCarAudioHal) false else enableAudioTrackPlaybackParams)
-                .setAudioProcessors(arrayOf(audiophileDspProcessor))
-                .build()
-        }
-    }.apply {
-        setEnableAudioFloatOutput(useFloatAudioOutput)
-        // Автоматический откат с проблемного аппаратного OMX-декодера ГУ (Allwinner/Rockchip/MTK) на программный
-        setEnableDecoderFallback(true)
-    }
-
-    private val streamLoadControl: DefaultLoadControl = DefaultLoadControl.Builder()
-        .setBufferDurationsMs(
-            if (BuildConfig.IS_CAR_EDITION) 15_000 else 30_000,
-            if (BuildConfig.IS_CAR_EDITION) 45_000 else 120_000,
-            1_500,
-            3_000
-        )
-        .apply {
-            if (BuildConfig.IS_CAR_EDITION) {
-                // Ограничиваем буфер в RAM до 4 МБ на автомобильных ГУ с малым объёмом памяти
-                setTargetBufferBytes(4 * 1024 * 1024)
-                setPrioritizeTimeOverSizeThresholds(false)
-            } else {
-                setPrioritizeTimeOverSizeThresholds(true)
-            }
-        }
-        .build()
-
-    private val exoPlayer: ExoPlayer = ExoPlayer.Builder(application, renderersFactory)
-        .setMediaSourceFactory(
-            androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
-                StreamCacheManager.buildCacheDataSourceFactory(application)
-            )
-        )
-        .setLoadControl(streamLoadControl)
-        .setAudioAttributes(
-            AudioAttributes.Builder()
-                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-                .setUsage(C.USAGE_MEDIA)
-                .build(),
-            false // Audio Focus управляется вручную через AudioManager для режима Навигатора (Ducking / Pause)
-        )
-        .setHandleAudioBecomingNoisy(true)
-        .setWakeMode(C.WAKE_MODE_NETWORK)
-        .build()
-        .apply {
-            // Gapless-воспроизведение между треками альбома
-            pauseAtEndOfMediaItems = false
-        }
-
     private var equalizerManager: EqualizerManager? = null
 
     private val _uiState = MutableStateFlow(PlayerUiState())
@@ -453,6 +413,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private var originalExoVolume: Float = 1.0f
     private var isSleepTimerFading: Boolean = false
     private var lastBoundSessionId: Int = 0
+    private var hasUserCustomizedBass: Boolean = false
     @Volatile private var isAppInForeground: Boolean = true
     private var pendingResumePositionMs: Long = 0L
 
@@ -466,11 +427,192 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val fallbackCurrentSong: Song?
     )
 
+    private val controllerListener = object : MediaController.Listener {
+        override fun onExtrasChanged(controller: MediaController, extras: Bundle) {
+            handleSessionExtras(extras)
+        }
+
+        override fun onDisconnected(controller: MediaController) {
+            if (mediaController === controller) {
+                try {
+                    controller.removeListener(playerListener)
+                } catch (_: Throwable) {}
+                mediaController = null
+                controllerFuture = null
+            }
+        }
+    }
+
+    private fun withController(
+        enqueueIfDisconnected: Boolean = true,
+        action: (MediaController) -> Unit
+    ) {
+        if (isViewModelCleared) return
+        val controller = mediaController
+        if (controller != null && controller.isConnected) {
+            try {
+                action(controller)
+            } catch (e: Throwable) {
+                CrashLogger.logNonFatal("ViewModel", "Ошибка выполнения команды MediaController", e)
+            }
+            return
+        }
+        if (enqueueIfDisconnected) {
+            if (pendingControllerActions.size >= 24) {
+                pendingControllerActions.removeFirst()
+            }
+            pendingControllerActions.addLast(action)
+            if (controllerFuture == null) {
+                connectMediaController()
+            }
+        }
+    }
+
+    private fun connectMediaController() {
+        if (isViewModelCleared || controllerFuture != null) return
+        val app = getApplication<Application>()
+        val token = SessionToken(app, ComponentName(app, MediaNotificationService::class.java))
+        val hints = Bundle().apply {
+            putBoolean(MediaSessionContract.EXTRA_IS_INTERNAL_UI_CONTROLLER, true)
+        }
+        val future = MediaController.Builder(app, token)
+            .setConnectionHints(hints)
+            .setListener(controllerListener)
+            .buildAsync()
+        controllerFuture = future
+        future.addListener({
+            if (isViewModelCleared || controllerFuture !== future) {
+                try {
+                    MediaController.releaseFuture(future)
+                } catch (_: Throwable) {}
+                return@addListener
+            }
+            try {
+                val controller = future.get()
+                mediaController = controller
+                controller.addListener(playerListener)
+                handleSessionExtras(controller.sessionExtras)
+                requestAudioSessionIdFromService(controller)
+                syncControllerWithCurrentSettings(controller)
+
+                // Выполняем отложенные команды, поступившие во время асинхронного подключения
+                while (pendingControllerActions.isNotEmpty()) {
+                    val pending = pendingControllerActions.removeFirst()
+                    try {
+                        pending(controller)
+                    } catch (e: Throwable) {
+                        CrashLogger.logNonFatal("ViewModel", "Ошибка отложенной команды MediaController", e)
+                    }
+                }
+
+                // Подхватываем состояние уже идущего фонового воспроизведения при повторном открытии Activity
+                syncUiFromConnectedController(controller)
+            } catch (e: Throwable) {
+                controllerFuture = null
+                CrashLogger.logNonFatal("ViewModel", "Не удалось подключиться к MediaLibraryService", e)
+            }
+        }, ContextCompat.getMainExecutor(app))
+    }
+
+    private fun handleSessionExtras(extras: Bundle?) {
+        val sessionId = extras?.getInt(MediaSessionContract.EXTRA_AUDIO_SESSION_ID, C.AUDIO_SESSION_ID_UNSET)
+            ?: C.AUDIO_SESSION_ID_UNSET
+        if (sessionId != C.AUDIO_SESSION_ID_UNSET && sessionId > 0) {
+            currentAudioSessionId = sessionId
+            _uiState.update { it.copy(audioSessionId = sessionId) }
+            bindAudioSession(sessionId)
+        }
+    }
+
+    private fun requestAudioSessionIdFromService(controller: MediaController) {
+        if (currentAudioSessionId > 0) return
+        try {
+            val resultFuture = controller.sendCustomCommand(
+                SessionCommand(MediaSessionContract.COMMAND_GET_AUDIO_SESSION_ID, Bundle.EMPTY),
+                Bundle.EMPTY
+            )
+            resultFuture.addListener({
+                try {
+                    val result = resultFuture.get()
+                    handleSessionExtras(result.extras)
+                } catch (_: Throwable) {}
+            }, ContextCompat.getMainExecutor(getApplication()))
+        } catch (_: Throwable) {}
+    }
+
+    private fun syncControllerWithCurrentSettings(controller: MediaController) {
+        val st = _uiState.value
+        try {
+            controller.setPlaybackSpeed(com.tohsoft.music.util.PlaybackSpeedPolicy.clampSpeed(st.playbackSpeed))
+        } catch (_: Throwable) {}
+        sendSkipSilenceCommand(controller, st.skipSilenceEnabled)
+        sendDspConfigCommand(controller, st)
+    }
+
+    private fun syncUiFromConnectedController(controller: MediaController) {
+        if (controller.playbackState == Player.STATE_IDLE && controller.mediaItemCount == 0) return
+        val livePlaying = controller.isPlaying
+        val livePos = controller.currentPosition.coerceAtLeast(0L)
+        val liveDur = controller.duration.coerceAtLeast(0L)
+        val activeMediaId = controller.currentMediaItem?.mediaId
+        val activeSongId = activeMediaId?.removePrefix(MediaNotificationService.PREFIX_SONG)?.toLongOrNull()
+        _uiState.update { st ->
+            val matchedSong = activeSongId?.let { id ->
+                st.playbackQueue.firstOrNull { it.id == id } ?: st.songs.firstOrNull { it.id == id }
+            } ?: st.currentSong
+            st.copy(
+                currentSong = matchedSong,
+                isPlaying = livePlaying,
+                currentPositionMs = livePos,
+                durationMs = if (liveDur > 0L) liveDur else (matchedSong?.durationMs ?: st.durationMs)
+            )
+        }
+        if (livePlaying) {
+            startProgressTracker()
+        }
+    }
+
+    private fun sendDspConfigCommand(controller: MediaController, st: PlayerUiState) {
+        try {
+            val cfg = DspSessionConfig(
+                isEqEnabled = st.isEqEnabled,
+                isLimiterEnabled = st.isLimiterEnabled,
+                isParametricMode = st.isParametricMode,
+                preampDb = st.eqPreampDb,
+                bandsDb = st.eqBands,
+                bandFreqsHz = st.eqBandFreqsHz,
+                bandQFactors = st.eqBandQFactors,
+                bassBoostPercent = st.bassBoost,
+                treblePercent = st.trebleLevel,
+                crossfeedEnabled = st.virtualizer >= 25
+            )
+            controller.sendCustomCommand(
+                SessionCommand(MediaSessionContract.COMMAND_APPLY_DSP_CONFIG, Bundle.EMPTY),
+                cfg.toBundle()
+            )
+        } catch (e: Throwable) {
+            CrashLogger.logNonFatal("ViewModel", "Ошибка синхронизации DSP с MediaLibraryService", e)
+        }
+    }
+
+    private fun sendSkipSilenceCommand(controller: MediaController, enabled: Boolean) {
+        try {
+            val args = Bundle().apply {
+                putBoolean(MediaSessionContract.EXTRA_SKIP_SILENCE_ENABLED, enabled)
+            }
+            controller.sendCustomCommand(
+                SessionCommand(MediaSessionContract.COMMAND_SET_SKIP_SILENCE, Bundle.EMPTY),
+                args
+            )
+        } catch (e: Throwable) {
+            CrashLogger.logNonFatal("ViewModel", "Ошибка отправки skipSilence в MediaLibraryService", e)
+        }
+    }
+
     init {
-        // Быстрая синхронная часть на Main Thread: только базовые настройки и привязка плеера
+        // Быстрая синхронная часть на Main Thread: базовые настройки и подключение MediaController к MediaLibraryService
         loadSavedPreferences()
-        setupPlayerListener()
-        MediaNotificationService.attachPlayer(exoPlayer)
+        connectMediaController()
         observeGlobalEqualizerStatus()
         observeCarAudioSessionInterceptor()
         // Все ресурсоёмкие задачи (KeyStore, SimpleCache, MediaStore/SQLite, PackageManager, кэш, GlobalEQ)
@@ -534,7 +676,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 !_uiState.value.isExternalEqSafeModeActive
             ) {
                 delay(if (isCar) 2_500L else 1_500L)
-                if (!exoPlayer.isPlaying &&
+                if (!isPlayerPlayingNow &&
                     _uiState.value.isGlobalEqForExternalEnabled &&
                     _uiState.value.isEqEnabled &&
                     !_uiState.value.isExternalEqSafeModeActive
@@ -572,9 +714,9 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             if (safeActive) {
                 GlobalEqualizerService.stop(app)
             }
-        } else if (equalizerManager == null) {
+        } else if (equalizerManager == null && currentAudioSessionId > 0) {
             try {
-                equalizerManager = EqualizerManager(exoPlayer.audioSessionId, manageGlobalSessionZero = false)
+                equalizerManager = EqualizerManager(currentAudioSessionId, manageGlobalSessionZero = false)
             } catch (_: Throwable) {
                 equalizerManager = null
             }
@@ -620,9 +762,9 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 }
             )
         }
-        if (!enabled && _uiState.value.isEqEnabled && exoPlayer.audioSessionId > 0) {
+        if (!enabled && _uiState.value.isEqEnabled && currentAudioSessionId > 0) {
             lastBoundSessionId = 0
-            bindAudioSession(exoPlayer.audioSessionId)
+            bindAudioSession(currentAudioSessionId)
         }
     }
 
@@ -631,9 +773,9 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         if (inForeground) {
             refreshExternalEqualizerDetection(applyNow = false)
             refreshAudioOutputState(loadPaired = _uiState.value.isBluetoothDialogOpen)
-            if (exoPlayer.playbackState != Player.STATE_IDLE) {
-                val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
-                val dur = exoPlayer.duration.coerceAtLeast(0L)
+            if (currentPlayerState != Player.STATE_IDLE) {
+                val pos = currentPlayerPositionMs
+                val dur = currentPlayerDurationMs
                 _uiState.update { st ->
                     st.copy(
                         currentPositionMs = pos,
@@ -649,8 +791,8 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     fun persistPlaybackSnapshotNow(forceSync: Boolean = false) {
         val state = _uiState.value
         val curSong = state.currentSong ?: return
-        val livePos = if (exoPlayer.playbackState != Player.STATE_IDLE) {
-            exoPlayer.currentPosition.coerceAtLeast(0L)
+        val livePos = if (currentPlayerState != Player.STATE_IDLE) {
+            currentPlayerPositionMs
         } else {
             state.currentPositionMs.coerceAtLeast(0L)
         }
@@ -808,7 +950,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             if (devKey.isNotBlank() && devKey != lastAutoAppliedBtDeviceKey) {
                 lastAutoAppliedBtDeviceKey = devKey
                 if (_uiState.value.activeEqPreset != savedPresetForDevice) {
-                    applyEqPreset(savedPresetForDevice)
+                    applyEqPreset(savedPresetForDevice, isAutomatic = true)
                     _uiState.update {
                         it.copy(statusToastMessage = "🎧 Профиль «${summary.label}»: применён EQ «$savedPresetForDevice»")
                     }
@@ -983,7 +1125,8 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun ensureMediaNotificationStarted() {
-        if (exoPlayer.currentMediaItem == null || !exoPlayer.playWhenReady) return
+        val ctrl = mediaController
+        if (ctrl != null && (ctrl.currentMediaItem == null || !ctrl.playWhenReady)) return
         val app = getApplication<Application>()
         val intent = Intent(app, MediaNotificationService::class.java).apply {
             action = MediaNotificationService.ACTION_START_FOREGROUND
@@ -1040,7 +1183,23 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             ?.takeIf { it.size == 10 }
             ?: defaultPresetObj?.bands
             ?: listOf(0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-        val savedBass = prefs.getInt(GlobalEqualizerService.KEY_EQ_BASS, defaultPresetObj?.bassBoost ?: 35)
+        val savedAutoEq = prefs.getBoolean(GlobalEqualizerService.KEY_AUTO_EQ_ENABLED, false)
+        hasUserCustomizedBass = prefs.getBoolean(GlobalEqualizerService.KEY_USER_CUSTOMIZED_BASS, false)
+        val hasStoredBass = prefs.contains(GlobalEqualizerService.KEY_EQ_BASS)
+        val storedBassRaw = prefs.getInt(GlobalEqualizerService.KEY_EQ_BASS, com.tohsoft.music.util.EqBassPolicy.DEFAULT_BASS_PERCENT)
+        val alreadyMigratedBass = prefs.getBoolean("eq_bass_default_15_migrated", false)
+        val savedBass = com.tohsoft.music.util.EqBassPolicy.resolveInitialBass(
+            hasStoredBass = hasStoredBass,
+            storedBassPercent = storedBassRaw,
+            userCustomizedBass = hasUserCustomizedBass,
+            alreadyMigrated = alreadyMigratedBass
+        )
+        if (!alreadyMigratedBass) {
+            prefs.edit()
+                .putBoolean("eq_bass_default_15_migrated", true)
+                .putInt(GlobalEqualizerService.KEY_EQ_BASS, savedBass)
+                .apply()
+        }
         val savedTreble = prefs.getInt(GlobalEqualizerService.KEY_EQ_TREBLE, defaultPresetObj?.treble ?: 35)
         val savedVirt = prefs.getInt(GlobalEqualizerService.KEY_EQ_VIRTUALIZER, defaultPresetObj?.virtualizer ?: 15)
         val savedLoudness = prefs.getInt(GlobalEqualizerService.KEY_EQ_LOUDNESS, 0)
@@ -1051,11 +1210,9 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             prefs.getFloat("playbackSpeed", 1.0f)
         )
         val savedSkipSilence = prefs.getBoolean("skipSilenceEnabled", false)
-        try {
-            exoPlayer.setPlaybackSpeed(savedPlaybackSpeed)
-            exoPlayer.skipSilenceEnabled = savedSkipSilence
-        } catch (e: Exception) {
-            CrashLogger.logNonFatal("ViewModel", "Не удалось применить скорость/пропуск тишины", e)
+        withController { ctrl ->
+            ctrl.setPlaybackSpeed(savedPlaybackSpeed)
+            sendSkipSilenceCommand(ctrl, savedSkipSilence)
         }
 
         _uiState.update {
@@ -1074,6 +1231,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 streamCacheLimitMb = savedCacheLimit,
                 isGlobalEqForExternalEnabled = savedGlobalEq,
                 isEqEnabled = savedEqEnabled,
+                isAutoEqEnabled = savedAutoEq,
                 activeEqPreset = savedEqPreset,
                 eqBands = savedBands,
                 bassBoost = savedBass,
@@ -1100,103 +1258,100 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         )
     }
 
-    private fun setupPlayerListener() {
-        exoPlayer.addListener(object : Player.Listener {
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                _uiState.update { it.copy(isPlaying = isPlaying) }
-                GlobalEqualizerService.notifyInternalPlaybackState(getApplication(), isPlaying)
-                _uiState.value.currentSong?.let { cur ->
-                    DynamicIslandOverlayService.updateIfShowing(
-                        getApplication(),
-                        cur.title,
-                        cur.artist,
-                        isPlaying
-                    )
-                    com.tohsoft.music.widget.PlayerWidgetProvider.updateAllWidgets(
-                        context = getApplication(),
-                        song = cur,
-                        isPlaying = isPlaying,
-                        positionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
-                        durationMs = exoPlayer.duration.coerceAtLeast(cur.durationMs)
-                    )
-                }
-                if (isPlaying) {
-                    startProgressTracker()
-                    val sessionId = exoPlayer.audioSessionId
-                    if (sessionId > 0) {
-                        bindAudioSession(sessionId)
-                    }
+    private val playerListener: Player.Listener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            _uiState.update { it.copy(isPlaying = isPlaying) }
+            GlobalEqualizerService.notifyInternalPlaybackState(getApplication(), isPlaying)
+            _uiState.value.currentSong?.let { cur ->
+                DynamicIslandOverlayService.updateIfShowing(
+                    getApplication(),
+                    cur.title,
+                    cur.artist,
+                    isPlaying
+                )
+                com.tohsoft.music.widget.PlayerWidgetProvider.updateAllWidgets(
+                    context = getApplication(),
+                    song = cur,
+                    isPlaying = isPlaying,
+                    positionMs = currentPlayerPositionMs,
+                    durationMs = currentPlayerDurationMs.coerceAtLeast(cur.durationMs)
+                )
+            }
+            if (isPlaying) {
+                startProgressTracker()
+                if (currentAudioSessionId > 0) {
+                    bindAudioSession(currentAudioSessionId)
                 } else {
-                    progressJob?.cancel()
+                    mediaController?.let { requestAudioSessionIdFromService(it) }
+                }
+            } else {
+                progressJob?.cancel()
+                persistPlaybackSnapshotNow()
+            }
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_READY) {
+                if (mediaController?.playWhenReady == true) {
+                    consecutiveStreamSkipCount = 0
+                }
+                if (currentAudioSessionId > 0) {
+                    bindAudioSession(currentAudioSessionId)
+                } else {
+                    mediaController?.let { requestAudioSessionIdFromService(it) }
+                }
+            }
+            if (playbackState == Player.STATE_ENDED) {
+                if (_uiState.value.sleepTimerEndOfTrack) {
+                    sleepTimerJob?.cancel()
+                    sleepTimerJob = null
+                    isSleepTimerFading = false
+                    withController {
+                        it.pause()
+                        it.volume = originalExoVolume
+                    }
+                    _uiState.update {
+                        it.copy(
+                            isPlaying = false,
+                            sleepTimerEndOfTrack = false,
+                            sleepTimerSecondsLeft = null,
+                            sleepTimerMinutesLeft = null,
+                            statusToastMessage = "⏱ Таймер сна: воспроизведение остановлено в конце трека"
+                        )
+                    }
                     persistPlaybackSnapshotNow()
-                }
-            }
-
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY) {
-                    if (exoPlayer.playWhenReady) {
-                        consecutiveStreamSkipCount = 0
-                    }
-                    val sessionId = exoPlayer.audioSessionId
-                    if (sessionId > 0) {
-                        bindAudioSession(sessionId)
-                    }
-                }
-                if (playbackState == Player.STATE_ENDED) {
-                    if (_uiState.value.sleepTimerEndOfTrack) {
-                        sleepTimerJob?.cancel()
-                        sleepTimerJob = null
-                        isSleepTimerFading = false
-                        exoPlayer.pause()
-                        exoPlayer.volume = originalExoVolume
-                        _uiState.update {
-                            it.copy(
-                                isPlaying = false,
-                                sleepTimerEndOfTrack = false,
-                                sleepTimerSecondsLeft = null,
-                                sleepTimerMinutesLeft = null,
-                                statusToastMessage = "⏱ Таймер сна: воспроизведение остановлено в конце трека"
-                            )
-                        }
-                        persistPlaybackSnapshotNow()
-                        return
-                    }
-                    if (_uiState.value.repeatMode == RepeatMode.ONE) {
-                        exoPlayer.seekTo(0)
-                        exoPlayer.play()
-                    } else {
-                        nextSong()
-                    }
-                }
-            }
-
-            override fun onAudioSessionIdChanged(audioSessionId: Int) {
-                if (audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId > 0) {
-                    _uiState.update { it.copy(audioSessionId = audioSessionId) }
-                    bindAudioSession(audioSessionId)
-                }
-            }
-
-            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                error.printStackTrace()
-                val failedSong = _uiState.value.currentSong
-                val isNetworkError = error.errorCode in 2000..2999
-                if (failedSong != null && (isOnlineStreamSong(failedSong) || isNetworkError)) {
-                    handleStreamingPlaybackFailure(
-                        failedSong = failedSong,
-                        reason = error.message ?: "потеря сети",
-                        errorCode = error.errorCode
-                    )
                     return
                 }
-                _uiState.update {
-                    it.copy(
-                        isPlaying = false,
-                        statusToastMessage = "Ошибка воспроизведения аудио: " + (error.message ?: "формат не поддерживается")
-                    )
+                if (_uiState.value.repeatMode == RepeatMode.ONE) {
+                    withController {
+                        it.seekTo(0)
+                        it.play()
+                    }
+                } else {
+                    nextSong()
                 }
             }
-        })
+        }
+
+        override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+            error.printStackTrace()
+            val failedSong = _uiState.value.currentSong
+            val isNetworkError = error.errorCode in 2000..2999
+            if (failedSong != null && (isOnlineStreamSong(failedSong) || isNetworkError)) {
+                handleStreamingPlaybackFailure(
+                    failedSong = failedSong,
+                    reason = error.message ?: "потеря сети",
+                    errorCode = error.errorCode
+                )
+                return
+            }
+            _uiState.update {
+                it.copy(
+                    isPlaying = false,
+                    statusToastMessage = "Ошибка воспроизведения аудио: " + (error.message ?: "формат не поддерживается")
+                )
+            }
+        }
     }
 
     private fun bindAudioSession(sessionId: Int) {
@@ -1267,9 +1422,9 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         progressJob?.cancel()
         progressJob = viewModelScope.launch {
             var lastSaveTimeMs = 0L
-            while (isActive && exoPlayer.isPlaying) {
-                val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
-                val dur = exoPlayer.duration.coerceAtLeast(0L)
+            while (isActive && isPlayerPlayingNow) {
+                val pos = currentPlayerPositionMs
+                val dur = currentPlayerDurationMs
                 if (isAppInForeground) {
                     _uiState.update { st ->
                         if (st.currentPositionMs == pos && (dur == 0L || st.durationMs == dur)) {
@@ -1472,15 +1627,15 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 val restoredSong = loadedData.song
                 val restoredScheme = restoredSong?.contentUri?.scheme?.lowercase()
                 val isLocalUri = restoredScheme == "file" || restoredScheme == "content"
-                if (restoredSong != null && isLocalUri && exoPlayer.playbackState == Player.STATE_IDLE) {
-                    try {
-                        exoPlayer.setMediaItem(buildRichMediaItem(restoredSong))
-                        exoPlayer.prepare()
-                        if (restoredPos > 0L) {
-                            exoPlayer.seekTo(restoredPos)
+                if (restoredSong != null && isLocalUri) {
+                    withController { ctrl ->
+                        if (ctrl.playbackState == Player.STATE_IDLE) {
+                            ctrl.setMediaItem(buildRichMediaItem(restoredSong))
+                            ctrl.prepare()
+                            if (restoredPos > 0L) {
+                                ctrl.seekTo(restoredPos)
+                            }
                         }
-                    } catch (e: Throwable) {
-                        e.printStackTrace()
                     }
                 }
             } catch (t: Throwable) {
@@ -1725,7 +1880,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
         // В текущем списке вообще нет локальных/кэшированных треков — останавливаем аккуратно без ошибки
         consecutiveStreamSkipCount = 0
-        exoPlayer.pause()
+        withController(enqueueIfDisconnected = false) { it.pause() }
         _uiState.update {
             it.copy(
                 isPlaying = false,
@@ -1796,7 +1951,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 playSong(offlineCandidate, isAutoNavigation = true)
             } else {
-                exoPlayer.pause()
+                withController(enqueueIfDisconnected = false) { it.pause() }
                 _uiState.update {
                     it.copy(
                         currentSong = song,
@@ -1886,37 +2041,38 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             requestNavigatorAwareAudioFocus()
             isDuckedByNavigator = false
             pausedByAudioFocus = false
-            MediaNotificationService.attachPlayer(exoPlayer)
             val mediaItem = buildRichMediaItem(song, playableUri)
-            exoPlayer.setMediaItem(mediaItem)
-            exoPlayer.prepare()
-            if (startPositionMs > 0L) {
-                exoPlayer.seekTo(startPositionMs)
+            val useFadeIn = _uiState.value.fadeInOut
+            withController { ctrl ->
+                ctrl.setMediaItem(mediaItem)
+                ctrl.prepare()
+                if (startPositionMs > 0L) {
+                    ctrl.seekTo(startPositionMs)
+                }
+                if (useFadeIn) {
+                    ctrl.volume = 0.0f
+                    ctrl.play()
+                    viewModelScope.launch {
+                        val steps = 12
+                        for (i in 1..steps) {
+                            delay(100)
+                            if (isDuckedByNavigator) break
+                            val progress = i / steps.toFloat()
+                            mediaController?.volume = (progress * progress).coerceIn(0f, 1f)
+                        }
+                    }
+                } else {
+                    ctrl.volume = 1.0f
+                    ctrl.play()
+                }
+                requestAudioSessionIdFromService(ctrl)
             }
             pendingResumePositionMs = 0L
-
-            if (_uiState.value.fadeInOut) {
-                exoPlayer.volume = 0.0f
-                exoPlayer.play()
-                viewModelScope.launch {
-                    val steps = 12
-                    for (i in 1..steps) {
-                        delay(100)
-                        if (isDuckedByNavigator) break
-                        val progress = i / steps.toFloat()
-                        exoPlayer.volume = (progress * progress).coerceIn(0f, 1f)
-                    }
-                }
-            } else {
-                exoPlayer.volume = 1.0f
-                exoPlayer.play()
-            }
             ensureMediaNotificationStarted()
             refreshStreamCacheUsage()
 
-            val sessionId = exoPlayer.audioSessionId
-            if (sessionId > 0) {
-                bindAudioSession(sessionId)
+            if (currentAudioSessionId > 0) {
+                bindAudioSession(currentAudioSessionId)
             }
 
             val updatedSong = song.copy(playCount = song.playCount + 1, lastPlayedAt = System.currentTimeMillis())
@@ -1975,9 +2131,9 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun togglePlayPause() {
-        if (exoPlayer.isPlaying) {
+        if (isPlayerPlayingNow) {
             pausedByAudioFocus = false
-            exoPlayer.pause()
+            withController { it.pause() }
             persistPlaybackSnapshotNow()
         } else {
             val state = _uiState.value
@@ -1995,28 +2151,33 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 return
             }
-            if (exoPlayer.playbackState == Player.STATE_IDLE) {
+            val playbackState = currentPlayerState
+            if (playbackState == Player.STATE_IDLE) {
                 val resumePos = pendingResumePositionMs.takeIf { it > 0L } ?: state.currentPositionMs
                 playSong(current, isAutoNavigation = true, startPositionMs = resumePos)
-            } else if (exoPlayer.playbackState == Player.STATE_ENDED) {
+            } else if (playbackState == Player.STATE_ENDED) {
                 requestNavigatorAwareAudioFocus()
                 isDuckedByNavigator = false
-                exoPlayer.volume = originalExoVolume.coerceIn(0.05f, 1.0f)
-                exoPlayer.seekTo(0L)
-                exoPlayer.play()
+                withController {
+                    it.volume = originalExoVolume.coerceIn(0.05f, 1.0f)
+                    it.seekTo(0L)
+                    it.play()
+                }
                 ensureMediaNotificationStarted()
             } else {
                 requestNavigatorAwareAudioFocus()
                 isDuckedByNavigator = false
-                exoPlayer.volume = originalExoVolume.coerceIn(0.05f, 1.0f)
-                exoPlayer.play()
+                withController {
+                    it.volume = originalExoVolume.coerceIn(0.05f, 1.0f)
+                    it.play()
+                }
                 ensureMediaNotificationStarted()
             }
         }
     }
 
     fun seekTo(positionMs: Long) {
-        exoPlayer.seekTo(positionMs)
+        withController { it.seekTo(positionMs) }
         _uiState.update { it.copy(currentPositionMs = positionMs) }
         persistPlaybackSnapshotNow()
     }
@@ -2048,7 +2209,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         if (list.isEmpty()) return
         lastSkipDirection = -1
 
-        if (exoPlayer.currentPosition > 3000) {
+        if (currentPlayerPositionMs > 3000) {
             seekTo(0)
             return
         }
@@ -2235,7 +2396,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         if (index !in queue.indices) return
         val removedSong = queue[index]
         val wasCurrent = state.currentSong?.id == removedSong.id
-        val wasPlaying = exoPlayer.isPlaying || state.isPlaying
+        val wasPlaying = isPlayerPlayingNow || state.isPlaying
         val updatedQueue = com.tohsoft.music.util.PlaybackQueueUtils.removeAt(queue, index)
 
         if (!wasCurrent) {
@@ -2255,9 +2416,11 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             currentSongId = state.currentSong?.id
         )
         if (replacement == null) {
-            exoPlayer.pause()
-            exoPlayer.stop()
-            exoPlayer.clearMediaItems()
+            withController {
+                it.pause()
+                it.stop()
+                it.clearMediaItems()
+            }
             _uiState.update {
                 it.copy(
                     playbackQueue = emptyList(),
@@ -2278,9 +2441,11 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 isAutoNavigation = true
             )
         } else {
-            exoPlayer.pause()
-            exoPlayer.stop()
-            exoPlayer.clearMediaItems()
+            withController {
+                it.pause()
+                it.stop()
+                it.clearMediaItems()
+            }
             _uiState.update {
                 it.copy(
                     playbackQueue = updatedQueue,
@@ -2340,9 +2505,11 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val wasPlaying = state.isPlaying
         val replacement = updatedQueue.firstOrNull()
         if (replacement == null) {
-            exoPlayer.pause()
-            exoPlayer.stop()
-            exoPlayer.clearMediaItems()
+            withController {
+                it.pause()
+                it.stop()
+                it.clearMediaItems()
+            }
             _uiState.update {
                 it.copy(
                     playbackQueue = emptyList(),
@@ -2363,9 +2530,11 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 isAutoNavigation = true
             )
         } else {
-            exoPlayer.pause()
-            exoPlayer.stop()
-            exoPlayer.clearMediaItems()
+            withController {
+                it.pause()
+                it.stop()
+                it.clearMediaItems()
+            }
             _uiState.update {
                 it.copy(
                     playbackQueue = updatedQueue,
@@ -2383,11 +2552,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     fun setPlaybackSpeed(speed: Float) {
         val clamped = com.tohsoft.music.util.PlaybackSpeedPolicy.clampSpeed(speed)
         prefs.edit().putFloat("playbackSpeed", clamped).apply()
-        try {
-            exoPlayer.setPlaybackSpeed(clamped)
-        } catch (e: Exception) {
-            CrashLogger.logNonFatal("ViewModel", "Ошибка установки скорости $clamped", e)
-        }
+        withController { it.setPlaybackSpeed(clamped) }
         val label = com.tohsoft.music.util.PlaybackSpeedPolicy.formatSpeedLabel(clamped)
         _uiState.update {
             it.copy(
@@ -2404,11 +2569,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun toggleSkipSilence(enabled: Boolean) {
         prefs.edit().putBoolean("skipSilenceEnabled", enabled).apply()
-        try {
-            exoPlayer.skipSilenceEnabled = enabled
-        } catch (e: Exception) {
-            CrashLogger.logNonFatal("ViewModel", "Ошибка переключения пропуска тишины", e)
-        }
+        withController { sendSkipSilenceCommand(it, enabled) }
         _uiState.update {
             it.copy(
                 skipSilenceEnabled = enabled,
@@ -2479,11 +2640,11 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         sleepTimerJob = null
 
         if (isSleepTimerFading) {
-            exoPlayer.volume = originalExoVolume
+            withController { it.volume = originalExoVolume }
             isSleepTimerFading = false
         } else {
             originalExoVolume = com.tohsoft.music.util.SleepTimerUtils.safeBaseVolume(
-                currentPlayerVolume = exoPlayer.volume,
+                currentPlayerVolume = currentPlayerVolume,
                 previousBaseVolume = originalExoVolume
             )
         }
@@ -2516,18 +2677,19 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 // Плавное снижение громкости трека за последние 5 секунд (Crossfade 5 сек)
                 if (remaining in 1..com.tohsoft.music.util.SleepTimerUtils.FADE_OUT_DURATION_SECONDS) {
                     isSleepTimerFading = true
-                    exoPlayer.volume = com.tohsoft.music.util.SleepTimerUtils.computeFadeVolume(
+                    val fadeVol = com.tohsoft.music.util.SleepTimerUtils.computeFadeVolume(
                         originalVolume = originalExoVolume,
                         remainingSeconds = remaining
                     )
+                    withController(enqueueIfDisconnected = false) { it.volume = fadeVol }
                 }
             }
 
             if (isActive) {
-                exoPlayer.pause()
+                withController(enqueueIfDisconnected = false) { it.pause() }
                 delay(150L)
                 isSleepTimerFading = false
-                exoPlayer.volume = originalExoVolume
+                withController(enqueueIfDisconnected = false) { it.volume = originalExoVolume }
                 _uiState.update {
                     it.copy(
                         isPlaying = false,
@@ -2546,11 +2708,11 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         sleepTimerJob?.cancel()
         sleepTimerJob = null
         if (isSleepTimerFading) {
-            exoPlayer.volume = originalExoVolume
+            withController { it.volume = originalExoVolume }
             isSleepTimerFading = false
         } else {
             originalExoVolume = com.tohsoft.music.util.SleepTimerUtils.safeBaseVolume(
-                currentPlayerVolume = exoPlayer.volume,
+                currentPlayerVolume = currentPlayerVolume,
                 previousBaseVolume = originalExoVolume
             )
         }
@@ -2577,7 +2739,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         sleepTimerJob?.cancel()
         sleepTimerJob = null
         isSleepTimerFading = false
-        exoPlayer.volume = originalExoVolume
+        withController(enqueueIfDisconnected = false) { it.volume = originalExoVolume }
         _uiState.update {
             it.copy(
                 sleepTimerMinutesLeft = null,
@@ -2696,7 +2858,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             externalSessionId = externalSessionId,
             packageName = packageName
         )
-        GlobalEqualizerService.notifyInternalPlaybackState(getApplication(), exoPlayer.isPlaying)
+        GlobalEqualizerService.notifyInternalPlaybackState(getApplication(), isPlayerPlayingNow)
     }
 
     fun toggleGlobalEqForExternal(enabled: Boolean) {
@@ -2725,7 +2887,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         if (enabled) {
             applyCurrentEqStateToProcessors(persistAndSyncGlobal = true)
             GlobalEqualizerService.startOrSync(app)
-            GlobalEqualizerService.notifyInternalPlaybackState(app, exoPlayer.isPlaying)
+            GlobalEqualizerService.notifyInternalPlaybackState(app, isPlayerPlayingNow)
         } else {
             GlobalEqualizerService.stop(app)
         }
@@ -2777,17 +2939,11 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     private fun applyCurrentEqStateToProcessors(persistAndSyncGlobal: Boolean = true) {
         val st = _uiState.value
-        // Программный AudiophileDSPProcessor — единственный авторитетный тракт для 10-полосного /
-        // параметрического EQ, Preamp, Bass/Treble Shelf, Crossfeed и Soft Limiter на собственном плеере.
-        audiophileDspProcessor.setEnabled(st.isEqEnabled)
-        audiophileDspProcessor.setLimiterEnabled(st.isLimiterEnabled)
-        audiophileDspProcessor.setParametricMode(st.isParametricMode)
-        audiophileDspProcessor.setPreampDb(st.eqPreampDb)
-        audiophileDspProcessor.setAllBandsDb(st.eqBands)
-        audiophileDspProcessor.setAllBandsParametric(st.eqBandFreqsHz, st.eqBandQFactors)
-        audiophileDspProcessor.setBassShelfFromPercent(st.bassBoost)
-        audiophileDspProcessor.setTrebleShelfFromPercent(st.trebleLevel)
-        audiophileDspProcessor.setCrossfeedEnabled(st.virtualizer >= 25)
+        // Программный AudiophileDSPProcessor внутри MediaNotificationService — единственный авторитетный тракт
+        // для 10-полосного / параметрического EQ, Preamp, Bass/Treble Shelf, Crossfeed и Soft Limiter.
+        withController { ctrl ->
+            sendDspConfigCommand(ctrl, st)
+        }
 
         // Чтобы исключить двойную эквализацию (+6 dB + +6 dB и тройной BassBoost на смартфонах),
         // аппаратный EqualizerManager на сессии самого плеера получает плоский EQ/Bass/Treble/Preamp
@@ -2828,25 +2984,35 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             } catch (_: Throwable) {}
             equalizerManager = null
             unbindAudioSession()
-        } else if (!_uiState.value.isExternalEqSafeModeActive && exoPlayer.audioSessionId > 0) {
+        } else if (!_uiState.value.isExternalEqSafeModeActive && currentAudioSessionId > 0) {
             lastBoundSessionId = 0
-            bindAudioSession(exoPlayer.audioSessionId)
+            bindAudioSession(currentAudioSessionId)
         }
         applyCurrentEqStateToProcessors(persistAndSyncGlobal = true)
     }
 
-    fun applyEqPreset(presetName: String) {
+    fun applyEqPreset(presetName: String, isAutomatic: Boolean = false) {
         val preset = EqualizerManager.PRESETS.firstOrNull { it.name == presetName }
         if (preset == null) {
             val applied = equalizerManager?.applyPreset(presetName)
             val bands = equalizerManager?.getAllBandLevels() ?: _uiState.value.eqBands
+            if (!isAutomatic) {
+                hasUserCustomizedBass = false
+                prefs.edit().putBoolean(GlobalEqualizerService.KEY_USER_CUSTOMIZED_BASS, false).apply()
+            }
             _uiState.update {
+                val resolvedBass = com.tohsoft.music.util.EqBassPolicy.resolveBassForPreset(
+                    currentBassPercent = it.bassBoost,
+                    presetBassPercent = applied?.bassBoost ?: it.bassBoost,
+                    userCustomizedBass = hasUserCustomizedBass,
+                    isAutomatic = isAutomatic
+                )
                 it.copy(
                     activeEqPreset = presetName,
                     eqBands = bands,
                     eqBandFreqsHz = DEFAULT_BAND_FREQS_HZ,
                     eqBandQFactors = DEFAULT_BAND_Q_FACTORS,
-                    bassBoost = applied?.bassBoost ?: it.bassBoost,
+                    bassBoost = resolvedBass,
                     trebleLevel = applied?.treble ?: it.trebleLevel,
                     eqPreampDb = applied?.preampDb ?: it.eqPreampDb,
                     virtualizer = applied?.virtualizer ?: it.virtualizer,
@@ -2881,14 +3047,26 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             }
         }
 
-        // Обновляем ВСЕ параметры пресета в UI и DSP (включая НЧ/Bass, Выс./Treble, Preamp, Virtualizer, Reverb, частоту и Q!)
+        // Обновляем параметры пресета в UI и DSP.
+        // При автоматическом переключении на новом треке НЕ перезаписываем изменённый пользователем бас
+        // и не задираем его до 45% (используем базовые 15%).
+        if (!isAutomatic) {
+            hasUserCustomizedBass = false
+            prefs.edit().putBoolean(GlobalEqualizerService.KEY_USER_CUSTOMIZED_BASS, false).apply()
+        }
         _uiState.update {
+            val resolvedBass = com.tohsoft.music.util.EqBassPolicy.resolveBassForPreset(
+                currentBassPercent = it.bassBoost,
+                presetBassPercent = preset.bassBoost,
+                userCustomizedBass = hasUserCustomizedBass,
+                isAutomatic = isAutomatic
+            )
             it.copy(
                 activeEqPreset = preset.name,
                 eqBands = preset.bands,
                 eqBandFreqsHz = mappedFreqs,
                 eqBandQFactors = mappedQs,
-                bassBoost = preset.bassBoost,
+                bassBoost = resolvedBass,
                 trebleLevel = preset.treble,
                 eqPreampDb = preset.preampDb,
                 virtualizer = preset.virtualizer,
@@ -2927,6 +3105,11 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun setBassBoost(strength: Int) {
         val clamped = strength.coerceIn(0, 100)
+        hasUserCustomizedBass = true
+        prefs.edit()
+            .putBoolean(GlobalEqualizerService.KEY_USER_CUSTOMIZED_BASS, true)
+            .putInt(GlobalEqualizerService.KEY_EQ_BASS, clamped)
+            .apply()
         _uiState.update { it.copy(bassBoost = clamped) }
         applyCurrentEqStateToProcessors(persistAndSyncGlobal = true)
     }
@@ -2949,6 +3132,11 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun resetEq() {
+        hasUserCustomizedBass = false
+        prefs.edit()
+            .putBoolean(GlobalEqualizerService.KEY_USER_CUSTOMIZED_BASS, false)
+            .putInt(GlobalEqualizerService.KEY_EQ_BASS, com.tohsoft.music.util.EqBassPolicy.DEFAULT_BASS_PERCENT)
+            .apply()
         _uiState.update {
             it.copy(
                 activeEqPreset = "Normal (Плоский)",
@@ -2956,7 +3144,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 eqBandFreqsHz = DEFAULT_BAND_FREQS_HZ,
                 eqBandQFactors = DEFAULT_BAND_Q_FACTORS,
                 eqPreampDb = 0.0f,
-                bassBoost = 0,
+                bassBoost = com.tohsoft.music.util.EqBassPolicy.DEFAULT_BASS_PERCENT,
                 trebleLevel = 30,
                 virtualizer = 0,
                 loudnessGain = 0,
@@ -3010,11 +3198,12 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             else -> allPresets.firstOrNull { it.name.contains("Harman") } ?: allPresets[0]
         }
         matched?.let {
-            applyEqPreset(it.name)
+            applyEqPreset(it.name, isAutomatic = true)
         }
     }
 
     fun toggleAutoEq(enabled: Boolean) {
+        prefs.edit().putBoolean(GlobalEqualizerService.KEY_AUTO_EQ_ENABLED, enabled).apply()
         _uiState.update { it.copy(isAutoEqEnabled = enabled) }
         if (enabled && _uiState.value.currentSong != null) {
             autoApplyEqPresetForSong(_uiState.value.currentSong!!)
@@ -3210,7 +3399,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 }
             )
         }
-        if (exoPlayer.isPlaying) {
+        if (isPlayerPlayingNow) {
             requestNavigatorAwareAudioFocus()
         }
     }
@@ -3408,8 +3597,10 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 // Останавливаем текущее воспроизведение и очищаем старый список перед загрузкой треков нового аккаунта
                 streamResolveJob?.cancel()
                 prefetchJob?.cancel()
-                exoPlayer.stop()
-                exoPlayer.clearMediaItems()
+                withController(enqueueIfDisconnected = false) {
+                    it.stop()
+                    it.clearMediaItems()
+                }
                 _uiState.update {
                     it.copy(
                         songs = emptyList(),
@@ -3468,8 +3659,10 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     fun selectActiveAccount(accountId: String?) {
         streamResolveJob?.cancel()
         prefetchJob?.cancel()
-        exoPlayer.stop()
-        exoPlayer.clearMediaItems()
+        withController(enqueueIfDisconnected = false) {
+            it.stop()
+            it.clearMediaItems()
+        }
         streamingAccountRepo.setActiveAccountId(accountId)
 
         // Шаг 1: немедленная очистка списка треков до загрузки нового аккаунта
@@ -4278,8 +4471,10 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     // Очищаем старый список перед показом треков подключённого аккаунта
                     streamResolveJob?.cancel()
                     prefetchJob?.cancel()
-                    exoPlayer.stop()
-                    exoPlayer.clearMediaItems()
+                    withController(enqueueIfDisconnected = false) {
+                        it.stop()
+                        it.clearMediaItems()
+                    }
 
                     val (allAccounts, tagged) = withContext(Dispatchers.IO) {
                         streamingAccountRepo.loadSavedAccounts() to trackDatabase.applyRecordsToSongs(streamSongs)
@@ -4844,19 +5039,37 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     override fun onCleared() {
+        isViewModelCleared = true
+        val keepBackgroundPlaybackAlive = isPlayerPlayingNow
         persistPlaybackSnapshotNow(forceSync = true)
         queueSaveJob?.cancel()
         streamResolveJob?.cancel()
         prefetchJob?.cancel()
         yandexPlaylistDownloadJob?.cancel()
-        abandonAudioFocus()
-        unbindAudioSession()
         progressJob?.cancel()
         sleepTimerJob?.cancel()
         lyricsLoadJob?.cancel()
+        if (!keepBackgroundPlaybackAlive) {
+            abandonAudioFocus()
+        }
+        unbindAudioSession()
         equalizerManager?.release()
-        MediaNotificationService.detachPlayer(exoPlayer)
-        exoPlayer.release()
+        equalizerManager = null
+
+        // Отключаем UI MediaController без остановки/уничтожения ExoPlayer внутри MediaNotificationService:
+        // фоновое воспроизведение надёжно продолжается, а утечки контроллера исключены.
+        pendingControllerActions.clear()
+        try {
+            mediaController?.removeListener(playerListener)
+        } catch (_: Throwable) {}
+        mediaController = null
+        controllerFuture?.let { future ->
+            try {
+                MediaController.releaseFuture(future)
+            } catch (_: Throwable) {}
+        }
+        controllerFuture = null
+
         snapshotIoScope.coroutineContext[Job]?.cancel()
         super.onCleared()
     }

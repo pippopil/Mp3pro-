@@ -113,7 +113,7 @@ class SettingsBackupManager(private val context: Context) {
                     eqPreset = obj.optString("name", "Пользовательский").ifBlank { "Пользовательский" },
                     eqBands = parsedBands,
                     preampDb = obj.optDouble("preamp", 0.0).toFloat().coerceIn(-15f, 15f),
-                    bassBoost = obj.optInt("bassBoost", 25).coerceIn(0, 100),
+                    bassBoost = obj.optInt("bassBoost", 15).coerceIn(0, 100),
                     virtualizer = obj.optInt("virtualizer", 15).coerceIn(0, 100),
                     loudnessGain = obj.optInt("loudnessGain", 0).coerceIn(-15, 15),
                     isLimiterEnabled = obj.optBoolean("isLimiterEnabled", true),

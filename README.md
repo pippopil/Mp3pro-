@@ -69,18 +69,18 @@
 
 | Файл / Пакет | Назначение |
 | :--- | :--- |
-| `app/build.gradle.kts` | Детерминированный `versionCode` из `versionName` (`1.1.2` → `10102`), `compileSdk = 34`, flavours `standard` (`targetSdk = 34`) и `car` (`targetSdk = 28`), R8 minification, fail-fast release signing (v1+v2), `dependenciesInfo = false`. |
+| `app/build.gradle.kts` | Детерминированный `versionCode` из `versionName` (`1.1.3` → `10103`), `compileSdk = 34`, flavours `standard` (`targetSdk = 34`) и `car` (`targetSdk = 28`), R8 minification, fail-fast release signing (v1+v2), `dependenciesInfo = false`. |
 | `gradle/libs.versions.toml` | Версии зависимостей: Media3 `1.4.1`, Compose BOM, Guava, OkHttp, Coil, Security Crypto, JUnit. |
-| `app/src/main/AndroidManifest.xml` | Разрешения, `FileProvider`, `automotive_app_desc`, `MediaNotificationService`, `DynamicIslandOverlayService`, `AudioSessionReceiver`, `GlobalEqualizerService`. |
+| `app/src/main/AndroidManifest.xml` | Разрешения, `FileProvider`, `automotive_app_desc`, `MediaNotificationService`, `DynamicIslandOverlayService`, `AudioSessionReceiver`, `GlobalEqualizerService`, `PlayerWidgetProvider`. |
 | `app/src/main/java/com/tohsoft/music/MainActivity.kt` | Точка входа, `MediaSessionCompat` для ГУ/руля/AVRCP (из AndroidX `androidx.media:media`), привязка `MediaNotificationService.MediaCallbacks`, акселерометр Shake-to-Skip (отключается в `onPause`/`onDestroy` и на Car Edition), навигация Compose. |
-| `app/src/main/java/com/tohsoft/music/viewmodel/MusicPlayerViewModel.kt` | Центральное состояние плеера: `ExoPlayer` + `StreamCacheManager`, Audio Focus, очередь, таймер сна, синхронизированная лирика, мультиаккаунты, Android Auto, In-App Update, корректное отсоединение `MediaNotificationService.detachPlayer` в `onCleared()`. |
+| `app/src/main/java/com/tohsoft/music/viewmodel/MusicPlayerViewModel.kt` | UI-контроллер и состояние плеера: стандартный клиент `MediaController` + `SessionToken` к `MediaNotificationService`, синхронизация DSP/skip-silence через `SessionCommand`, Audio Focus, очередь, таймер сна, синхронизированная лирика, мультиаккаунты, Android Auto, In-App Update; освобождает только `MediaController` в `onCleared()` без прерывания фона. |
 | `app/src/main/java/com/tohsoft/music/audio/` | `AudiophileDSPProcessor`, `GlobalAudioSessionInterceptor`, `AudioWaveformCapture`, `StreamCacheManager`, `EqualizerManager`. |
-| `app/src/main/java/com/tohsoft/music/service/` | `MediaNotificationService` (`MediaLibraryService`), `DynamicIslandOverlayService`, `GlobalEqualizerService`. |
+| `app/src/main/java/com/tohsoft/music/service/` | `MediaNotificationService` (`MediaLibraryService` — единственный владелец `ExoPlayer`, `AudiophileDSPProcessor` и `StreamCacheManager`), `MediaSessionContract`, `DynamicIslandOverlayService` (`MediaController`), `GlobalEqualizerService`. |
 | `app/src/main/java/com/tohsoft/music/ui/` | `MainPlayerScreen` (включая постоянный мини-плеер и полный плеер), `EqualizerScreen`, `PlaybackQueueDrawer`, `SyncedLyricsView`, `AudioWaveformVisualizer`. |
 | `app/src/main/java/com/tohsoft/music/data/` | `YandexMusicRepository` (таймауты + retry-backoff), `LyricsRepository`, `StreamingAccountRepository`, `SecureTokenStorage`, `AppUpdateManager`, `StorageScanner`. |
-| `app/src/main/java/com/tohsoft/music/util/` | `SleepTimerUtils`, `PlaybackQueueUtils`, `LyricsParser`, `CarStartupCoordinator`, `CrashLogger`. |
-| `app/src/test/java/com/tohsoft/music/` | JVM unit-тесты: `AudiophileDspBiquadTest`, `GlobalAudioSessionInterceptorTest`, `AudioWaveformAnalyzerTest`, `SleepTimerUtilsTest`, `PlaybackQueueUtilsTest`, `LyricsParserTest`, `YandexMusicRepositoryTest`. |
-| `.github/workflows/android-release.yml` | CI/CD: прогон unit-тестов обоих flavor (`standard` + `car`), сборка APK/AAB, `zipalign` + `apksigner` (v1+v2), публикация двойного релиза GitHub. |
+| `app/src/main/java/com/tohsoft/music/util/` | `SleepTimerUtils`, `PlaybackQueueUtils`, `LyricsParser`, `CarStartupCoordinator`, `CrashLogger`, `SmartPlaylistEngine`, `PlaybackSpeedPolicy`. |
+| `app/src/test/java/com/tohsoft/music/` | JVM unit-тесты: `AudiophileDspBiquadTest`, `GlobalAudioSessionInterceptorTest`, `AudioWaveformAnalyzerTest`, `SleepTimerUtilsTest`, `PlaybackQueueUtilsTest`, `LyricsParserTest`, `YandexMusicRepositoryTest`, `AuditFixesUnitTest`, `Media3ArchitectureTest`. |
+| `.github/workflows/android-release.yml` | CI/CD: на `push`/`PR` в `main` — unit-тесты и проверка debug-сборок; публикация подписанных релизов (`v*` и `v*-car`) — **строго по тегам `v*`** (или вручную через `workflow_dispatch`). |
 
 ---
 
@@ -94,12 +94,13 @@
    * `ForwardingPlayer` в `MediaNotificationService.kt` обязан перехватывать `setMediaItem` / `setMediaItems` для `mediaId` с префиксом `song:` и делегировать запуск в `mediaCallbacks?.onPlaySongFromAuto(...)`.
 3. **Foreground Service на Android 8–15:**
    * `MediaNotificationService.onStartCommand` обязан синхронно вызывать `promoteToForegroundImmediately()`.
-4. **Жизненный цикл `sharedExoPlayer`:**
-   * Владельцем экземпляра `ExoPlayer` является `MusicPlayerViewModel`. При уничтожении `ViewModel.onCleared()` вызывается `MediaNotificationService.detachPlayer(exoPlayer)` перед `exoPlayer.release()`; `MediaNotificationService.onDestroy()` освобождает только `mediaSession`, `mainHandler` и свой `internalFallbackPlayer`.
+4. **Стандартный жизненный цикл Media3 (`MediaLibraryService` + `MediaController`):**
+   * Единственным владельцем `ExoPlayer` и `AudiophileDSPProcessor` является `MediaNotificationService` (`MediaLibraryService`), освобождающий их в `onDestroy()`.
+   * `MusicPlayerViewModel` и `DynamicIslandOverlayService` подключаются через `MediaController` + `SessionToken` и освобождают только `ListenableFuture<MediaController>` в `onCleared()` / `onDestroy()`, благодаря чему фоновое воспроизведение надёжно продолжается после смахивания приложения из Recents, а статические ссылки на плеер отсутствуют.
 
 ---
 
-## 🧪 Тестирование и CI/CD (двойной релиз)
+## 🧪 Тестирование и CI/CD (релиз строго по тегам `v*`)
 
 ### Локальный запуск проверок
 ```bash
@@ -113,13 +114,13 @@
 ### Постоянная подпись Keystore и выпуск релиза
 Постоянный релизный ключ сохранён в **GitHub Actions Secrets** (`SIGNING_KEY`, `KEY_ALIAS`, `KEY_STORE_PASSWORD`, `KEY_PASSWORD`), поэтому обновления ставятся поверх без потери данных.
 
+* **Каждый `push` и `pull_request` в `main`** запускает только job **`ci`**: unit-тесты (`standard` + `car`) и сборку debug APK для проверки без публикации релиза.
+* **Публикация подписанных APK/AAB и GitHub Releases (`v*` + `v*-car`)** выполняется **строго по пушу тега `v*`** (или вручную через `workflow_dispatch` с указанием тега):
+
 ```bash
 git tag -a v1.1.3 -m "Release v1.1.3"
-git push origin main
 git push origin v1.1.3
 ```
-
-GitHub Actions при каждом пуше/синхронизации в `main`, по тегу `v*` или через `workflow_dispatch` прогоняет `testStandardDebugUnitTest` + `testCarDebugUnitTest`, собирает и подписывает постоянным ключом `MP3PlayerPro.apk`, `MP3PlayerPro.aab` и `MP3PlayerPro-Car.apk`, обновляет теги `v1.1.2` / `v1.1.2-car` и автоматически публикует/обновляет двойной релиз на GitHub.
 
 ---
 

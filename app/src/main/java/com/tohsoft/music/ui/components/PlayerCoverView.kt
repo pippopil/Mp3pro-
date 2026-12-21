@@ -48,7 +48,7 @@ fun PlayerCoverView(
     coverModel: Any?,
     isPlaying: Boolean,
     style: CoverStyle = CoverStyle.VINYL_RECORD,
-    bassBoostGain: Int = 25,
+    bassBoostGain: Int = 15,
     audioSessionId: Int = 0,
     onBassBoostChange: ((Int) -> Unit)? = null,
     modifier: Modifier = Modifier
