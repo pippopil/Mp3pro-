@@ -400,7 +400,7 @@ fun EqualizerScreen(
     loudness: Int,
     reverbPreset: Short,
     isParametricMode: Boolean = false,
-    isAutoEqEnabled: Boolean = true,
+    isAutoEqEnabled: Boolean = false,
     preampDb: Float = 0.0f,
     isLimiterEnabled: Boolean = true,
     trebleLevel: Int = 30,
