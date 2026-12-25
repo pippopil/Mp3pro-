@@ -255,7 +255,7 @@ class MediaNotificationService : MediaLibraryService() {
                 ?.takeIf { it.size == DspSessionConfig.BAND_COUNT }
                 ?: defaultPresetObj?.bands
                 ?: DspSessionConfig.DEFAULT_BANDS_DB
-            val savedBass = prefs.getInt(GlobalEqualizerService.KEY_EQ_BASS, GlobalEqualizerService.DEFAULT_BASS_BOOST_PERCENT)
+            val savedBass = prefs.getInt(GlobalEqualizerService.KEY_EQ_BASS, defaultPresetObj?.bassBoost ?: 35)
             val savedTreble = prefs.getInt(GlobalEqualizerService.KEY_EQ_TREBLE, defaultPresetObj?.treble ?: 35)
             val savedVirt = prefs.getInt(GlobalEqualizerService.KEY_EQ_VIRTUALIZER, defaultPresetObj?.virtualizer ?: 15)
             val savedPreamp = prefs.getFloat(GlobalEqualizerService.KEY_EQ_PREAMP, defaultPresetObj?.preampDb ?: 0.0f)

@@ -1183,8 +1183,8 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             ?.takeIf { it.size == 10 }
             ?: defaultPresetObj?.bands
             ?: listOf(0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-        val savedAutoEq = prefs.getBoolean(GlobalEqualizerService.KEY_AUTO_EQ_ENABLED, false)
-        hasUserCustomizedBass = prefs.getBoolean(GlobalEqualizerService.KEY_USER_CUSTOMIZED_BASS, false)
+        val savedAutoEq = prefs.getBoolean(com.tohsoft.music.util.EqBassPolicy.KEY_AUTO_EQ_ENABLED, false)
+        hasUserCustomizedBass = prefs.getBoolean(com.tohsoft.music.util.EqBassPolicy.KEY_USER_CUSTOMIZED_BASS, false)
         val hasStoredBass = prefs.contains(GlobalEqualizerService.KEY_EQ_BASS)
         val storedBassRaw = prefs.getInt(GlobalEqualizerService.KEY_EQ_BASS, com.tohsoft.music.util.EqBassPolicy.DEFAULT_BASS_PERCENT)
         val alreadyMigratedBass = prefs.getBoolean("eq_bass_default_15_migrated", false)
@@ -2998,7 +2998,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             val bands = equalizerManager?.getAllBandLevels() ?: _uiState.value.eqBands
             if (!isAutomatic) {
                 hasUserCustomizedBass = false
-                prefs.edit().putBoolean(GlobalEqualizerService.KEY_USER_CUSTOMIZED_BASS, false).apply()
+                prefs.edit().putBoolean(com.tohsoft.music.util.EqBassPolicy.KEY_USER_CUSTOMIZED_BASS, false).apply()
             }
             _uiState.update {
                 val resolvedBass = com.tohsoft.music.util.EqBassPolicy.resolveBassForPreset(
@@ -3052,7 +3052,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         // и не задираем его до 45% (используем базовые 15%).
         if (!isAutomatic) {
             hasUserCustomizedBass = false
-            prefs.edit().putBoolean(GlobalEqualizerService.KEY_USER_CUSTOMIZED_BASS, false).apply()
+            prefs.edit().putBoolean(com.tohsoft.music.util.EqBassPolicy.KEY_USER_CUSTOMIZED_BASS, false).apply()
         }
         _uiState.update {
             val resolvedBass = com.tohsoft.music.util.EqBassPolicy.resolveBassForPreset(
@@ -3107,7 +3107,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val clamped = strength.coerceIn(0, 100)
         hasUserCustomizedBass = true
         prefs.edit()
-            .putBoolean(GlobalEqualizerService.KEY_USER_CUSTOMIZED_BASS, true)
+            .putBoolean(com.tohsoft.music.util.EqBassPolicy.KEY_USER_CUSTOMIZED_BASS, true)
             .putInt(GlobalEqualizerService.KEY_EQ_BASS, clamped)
             .apply()
         _uiState.update { it.copy(bassBoost = clamped) }
@@ -3134,7 +3134,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     fun resetEq() {
         hasUserCustomizedBass = false
         prefs.edit()
-            .putBoolean(GlobalEqualizerService.KEY_USER_CUSTOMIZED_BASS, false)
+            .putBoolean(com.tohsoft.music.util.EqBassPolicy.KEY_USER_CUSTOMIZED_BASS, false)
             .putInt(GlobalEqualizerService.KEY_EQ_BASS, com.tohsoft.music.util.EqBassPolicy.DEFAULT_BASS_PERCENT)
             .apply()
         _uiState.update {
@@ -3203,7 +3203,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun toggleAutoEq(enabled: Boolean) {
-        prefs.edit().putBoolean(GlobalEqualizerService.KEY_AUTO_EQ_ENABLED, enabled).apply()
+        prefs.edit().putBoolean(com.tohsoft.music.util.EqBassPolicy.KEY_AUTO_EQ_ENABLED, enabled).apply()
         _uiState.update { it.copy(isAutoEqEnabled = enabled) }
         if (enabled && _uiState.value.currentSong != null) {
             autoApplyEqPresetForSong(_uiState.value.currentSong!!)

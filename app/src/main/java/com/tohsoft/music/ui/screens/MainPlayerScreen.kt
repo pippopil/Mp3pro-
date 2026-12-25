@@ -1879,7 +1879,7 @@ fun FullPlayerScreen(
     isShuffle: Boolean,
     repeatMode: RepeatMode,
     coverStyle: CoverStyle,
-    bassBoostGain: Int = 0,
+    bassBoostGain: Int = 15,
     audioSessionId: Int = 0,
     isSearchingCover: Boolean,
     coverSearchMessage: String,

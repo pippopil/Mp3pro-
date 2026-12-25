@@ -14,7 +14,7 @@ data class DspSessionConfig(
     val bandsDb: List<Int> = DEFAULT_BANDS_DB,
     val bandFreqsHz: List<Int> = DEFAULT_BAND_FREQS_HZ,
     val bandQFactors: List<Float> = DEFAULT_BAND_Q_FACTORS,
-    val bassBoostPercent: Int = 15,
+    val bassBoostPercent: Int = 0,
     val treblePercent: Int = 30,
     val crossfeedEnabled: Boolean = false
 ) {
@@ -84,7 +84,7 @@ data class DspSessionConfig(
                 bandsDb = bands,
                 bandFreqsHz = freqs,
                 bandQFactors = qs,
-                bassBoostPercent = bundle.getInt(MediaSessionContract.EXTRA_DSP_BASS_PERCENT, 15),
+                bassBoostPercent = bundle.getInt(MediaSessionContract.EXTRA_DSP_BASS_PERCENT, 0),
                 treblePercent = bundle.getInt(MediaSessionContract.EXTRA_DSP_TREBLE_PERCENT, 30),
                 crossfeedEnabled = bundle.getBoolean(MediaSessionContract.EXTRA_DSP_CROSSFEED, false)
             ).sanitized()
