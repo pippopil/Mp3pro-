@@ -682,9 +682,15 @@ class MediaNotificationService : MediaLibraryService() {
             .setIsPlayable(true)
             .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
             .build()
+        val cacheKey = StreamCacheManager.cacheKeyForSong(song)
         return MediaItem.Builder()
             .setMediaId(PREFIX_SONG + song.id)
             .setUri(song.contentUri)
+            .apply {
+                if (!cacheKey.isNullOrBlank()) {
+                    setCustomCacheKey(cacheKey)
+                }
+            }
             .setMediaMetadata(meta)
             .build()
     }
@@ -1077,7 +1083,41 @@ class MediaNotificationService : MediaLibraryService() {
             val resolved = mediaItems.map { item ->
                 val sid = item.mediaId.removePrefix(PREFIX_SONG).toLongOrNull()
                 val song = sid?.let { allById[it] }
-                if (song != null) buildPlayableSongItem(song) else item
+                val reqUri = item.requestMetadata.mediaUri
+                val localUri = item.localConfiguration?.uri
+                val effectiveUri = when {
+                    MediaSessionContract.shouldPreserveResolvedUri(reqUri?.toString()) -> reqUri
+                    MediaSessionContract.shouldPreserveResolvedUri(localUri?.toString()) -> localUri
+                    else -> null
+                }
+                if (effectiveUri != null) {
+                    val reqCacheKey = item.requestMetadata.extras?.getString(MediaSessionContract.EXTRA_CUSTOM_CACHE_KEY)
+                        ?.takeIf { it.isNotBlank() }
+                        ?: item.localConfiguration?.customCacheKey?.takeIf { it.isNotBlank() }
+                        ?: song?.let { StreamCacheManager.cacheKeyForSong(it) }
+                    val meta = if (!item.mediaMetadata.title.isNullOrBlank()) {
+                        item.mediaMetadata
+                    } else if (song != null) {
+                        buildPlayableSongItem(song).mediaMetadata
+                    } else {
+                        item.mediaMetadata
+                    }
+                    MediaItem.Builder()
+                        .setMediaId(item.mediaId)
+                        .setUri(effectiveUri)
+                        .apply {
+                            if (!reqCacheKey.isNullOrBlank()) {
+                                setCustomCacheKey(reqCacheKey)
+                            }
+                        }
+                        .setRequestMetadata(item.requestMetadata)
+                        .setMediaMetadata(meta)
+                        .build()
+                } else if (song != null) {
+                    buildPlayableSongItem(song)
+                } else {
+                    item
+                }
             }.toMutableList()
             return Futures.immediateFuture(resolved)
         }

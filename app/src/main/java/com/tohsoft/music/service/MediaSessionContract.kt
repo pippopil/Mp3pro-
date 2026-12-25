@@ -107,6 +107,7 @@ object MediaSessionContract {
     const val EXTRA_IS_INTERNAL_UI_CONTROLLER = "mp3pro_internal_ui_controller"
     const val EXTRA_AUDIO_SESSION_ID = "mp3pro_audio_session_id"
     const val EXTRA_SKIP_SILENCE_ENABLED = "mp3pro_skip_silence_enabled"
+    const val EXTRA_CUSTOM_CACHE_KEY = "mp3pro_custom_cache_key"
 
     // DSP Bundle extras
     const val EXTRA_DSP_ENABLED = "mp3pro_dsp_enabled"
@@ -150,6 +151,23 @@ object MediaSessionContract {
      * excluding companion `-car` tags) and extracts the clean semantic version name.
      */
     private val RELEASE_TAG_REGEX = Regex("^v(\\d+\\.\\d+\\.\\d+(?:[-.][0-9A-Za-z.]+)?)$")
+
+    /**
+     * Returns true when a MediaItem carries an already-resolved playable URI (HTTP/HTTPS stream,
+     * `https://cache.local/...`, local `content://`/`file://`) that [MediaNotificationService.MediaLibraryCallback.onAddMediaItems]
+     * must preserve instead of replacing with a catalog entry's virtual scheme (`yandex://`, `vk://`, etc.).
+     */
+    private val PLAYABLE_MEDIA_SCHEMES: Set<String> = setOf(
+        "http", "https", "content", "file", "asset", "android.resource"
+    )
+
+    fun shouldPreserveResolvedUri(requestUri: String?): Boolean {
+        if (requestUri.isNullOrBlank()) return false
+        val colonIdx = requestUri.indexOf(':')
+        if (colonIdx <= 0) return false
+        val scheme = requestUri.substring(0, colonIdx).lowercase()
+        return scheme in PLAYABLE_MEDIA_SCHEMES
+    }
 
     fun parseReleaseTagVersion(refOrTag: String): String? {
         val tag = refOrTag.trim().removePrefix("refs/tags/")

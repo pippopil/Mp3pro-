@@ -1055,6 +1055,15 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             }
             .build()
         val cacheKey = StreamCacheManager.cacheKeyForSong(song)
+        val requestExtras = Bundle().apply {
+            if (!cacheKey.isNullOrBlank()) {
+                putString(MediaSessionContract.EXTRA_CUSTOM_CACHE_KEY, cacheKey)
+            }
+        }
+        val requestMetadata = MediaItem.RequestMetadata.Builder()
+            .setMediaUri(overrideUri)
+            .setExtras(requestExtras)
+            .build()
         return MediaItem.Builder()
             .setMediaId(song.id.toString())
             .setUri(overrideUri)
@@ -1063,6 +1072,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     setCustomCacheKey(cacheKey)
                 }
             }
+            .setRequestMetadata(requestMetadata)
             .setMediaMetadata(metadata)
             .build()
     }
@@ -1828,9 +1838,9 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private fun handleStreamingPlaybackFailure(failedSong: Song, reason: String, errorCode: Int? = null) {
         val list = _uiState.value.playbackQueue.ifEmpty { _uiState.value.filteredSongs }
         consecutiveStreamSkipCount++
-        val looksOffline = !isNetworkAvailable() ||
-            consecutiveStreamSkipCount >= 2 ||
-            isLikelyNetworkError(errorCode, reason)
+        val networkUp = isNetworkAvailable()
+        val isRealNetworkError = !networkUp || isLikelyNetworkError(errorCode, reason)
+        val looksOffline = isRealNetworkError || consecutiveStreamSkipCount >= 2
 
         // Сначала ищем ближайший офлайн-трек (скачанный MP3, локальный файл или трек из дискового кэша)
         val offlineCandidate = findNextPlayableCandidate(
@@ -1840,11 +1850,12 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         )
         if (looksOffline && offlineCandidate != null) {
             consecutiveStreamSkipCount = 0
-            _uiState.update {
-                it.copy(
-                    statusToastMessage = "Нет сети — пропущен онлайн-трек, играет: ${offlineCandidate.title}"
-                )
+            val msg = if (!networkUp || isLikelyNetworkError(errorCode, reason)) {
+                "Нет сети — пропущен онлайн-трек, играет: ${offlineCandidate.title}"
+            } else {
+                "Сбой онлайн-потока — переключено на офлайн-трек: ${offlineCandidate.title}"
             }
+            _uiState.update { it.copy(statusToastMessage = msg) }
             playSong(offlineCandidate, isAutoNavigation = true)
             return
         }
@@ -1869,22 +1880,28 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         // Если есть хотя бы какой-то офлайн-трек в списке — переключаемся на него вместо остановки с ошибкой
         if (offlineCandidate != null) {
             consecutiveStreamSkipCount = 0
-            _uiState.update {
-                it.copy(
-                    statusToastMessage = "Нет сети — переключено на офлайн-трек: ${offlineCandidate.title}"
-                )
+            val msg = if (!networkUp || isLikelyNetworkError(errorCode, reason)) {
+                "Нет сети — переключено на офлайн-трек: ${offlineCandidate.title}"
+            } else {
+                "Ошибка потока ($reason) — играет: ${offlineCandidate.title}"
             }
+            _uiState.update { it.copy(statusToastMessage = msg) }
             playSong(offlineCandidate, isAutoNavigation = true)
             return
         }
 
-        // В текущем списке вообще нет локальных/кэшированных треков — останавливаем аккуратно без ошибки
+        // В текущем списке вообще нет локальных/кэшированных треков — останавливаем с точным сообщением
         consecutiveStreamSkipCount = 0
         withController(enqueueIfDisconnected = false) { it.pause() }
+        val finalMsg = if (!networkUp || isLikelyNetworkError(errorCode, reason)) {
+            "Нет сети: все треки в списке только онлайн. Скачайте нужные (⬇) или выберите «Локальные»."
+        } else {
+            "Не удалось воспроизвести онлайн-трек: $reason"
+        }
         _uiState.update {
             it.copy(
                 isPlaying = false,
-                statusToastMessage = "Нет сети: все треки в списке только онлайн. Скачайте нужные (⬇) или выберите «Локальные»."
+                statusToastMessage = finalMsg
             )
         }
     }

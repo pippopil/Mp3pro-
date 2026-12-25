@@ -123,4 +123,20 @@ class Media3ArchitectureTest {
         assertNull(MediaSessionContract.parseReleaseTagVersion("v1.1"))
         assertNull(MediaSessionContract.parseReleaseTagVersion("release-1.1.3"))
     }
+
+    @Test
+    fun resolvedUriPolicyPreservesPlayableStreamsAndRejectsVirtualSchemes() {
+        assertTrue(MediaSessionContract.shouldPreserveResolvedUri("https://storage.yandex.net/get-mp3/abc"))
+        assertTrue(MediaSessionContract.shouldPreserveResolvedUri("http://example.com/track.mp3"))
+        assertTrue(MediaSessionContract.shouldPreserveResolvedUri("https://cache.local/ym_track_123"))
+        assertTrue(MediaSessionContract.shouldPreserveResolvedUri("content://media/external/audio/media/42"))
+        assertTrue(MediaSessionContract.shouldPreserveResolvedUri("file:///storage/emulated/0/Music/song.mp3"))
+
+        assertFalse(MediaSessionContract.shouldPreserveResolvedUri("yandex://track/123"))
+        assertFalse(MediaSessionContract.shouldPreserveResolvedUri("vk://audio/123"))
+        assertFalse(MediaSessionContract.shouldPreserveResolvedUri("soundcloud://track/123"))
+        assertFalse(MediaSessionContract.shouldPreserveResolvedUri("streamquery://artist/title"))
+        assertFalse(MediaSessionContract.shouldPreserveResolvedUri(""))
+        assertFalse(MediaSessionContract.shouldPreserveResolvedUri(null))
+    }
 }
