@@ -194,7 +194,7 @@ class LyricsRepository(private val context: Context) {
                 requestMethod = "GET"
                 connectTimeout = 5000
                 readTimeout = 6000
-                setRequestProperty("User-Agent", "MP3PlayerPro/1.1.3 (Android)")
+                setRequestProperty("User-Agent", "MP3PlayerPro/1.1.4 (Android)")
                 setRequestProperty("Accept", "application/json")
             }
             if (conn.responseCode in 200..299) {

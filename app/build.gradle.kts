@@ -13,9 +13,9 @@ android {
         minSdk = 21
         targetSdk = 34
 
-        // Детерминированный монотонный versionCode из versionName (1.1.3 -> 10103),
+        // Детерминированный монотонный versionCode из versionName (1.1.4 -> 10104),
         // не зависит от счётчика запусков CI и никогда не откатывается назад при обновлении поверх
-        val defaultVersionName = "1.1.3"
+        val defaultVersionName = "1.1.4"
         val ciVersionName = System.getenv("VERSION_NAME")?.trim()?.takeIf { it.isNotBlank() } ?: defaultVersionName
         val semanticParts = ciVersionName.substringBefore("-").split(".").mapNotNull { it.toIntOrNull() }
         val deterministicCode = (semanticParts.getOrElse(0) { 1 } * 10000) +

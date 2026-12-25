@@ -1,7 +1,7 @@
-# 🎵 MP3 Player Pro (v1.1.3)
+# 🎵 MP3 Player Pro (v1.1.4)
 
 [![Android 5.1-15](https://img.shields.io/badge/Android-5.1%20--%2015-00C996?style=for-the-badge&logo=android)](https://github.com/pippopil/Mp3pro-)
-[![Version](https://img.shields.io/badge/Release-v1.1.3-0284C7?style=for-the-badge&logo=github)](https://github.com/pippopil/Mp3pro-/releases)
+[![Version](https://img.shields.io/badge/Release-v1.1.4-0284C7?style=for-the-badge&logo=github)](https://github.com/pippopil/Mp3pro-/releases)
 [![Jetpack Media3](https://img.shields.io/badge/Audio%20Engine-Media3%20ExoPlayer%201.4.1-38BDF8?style=for-the-badge)](https://developer.android.com/media/media3)
 [![Android Auto](https://img.shields.io/badge/Android%20Auto-MediaLibraryService-10B981?style=for-the-badge)](https://github.com/pippopil/Mp3pro-)
 [![Car Head Unit](https://img.shields.io/badge/Car%20HU-Android%205.1--9%20v1%2Bv2-F59E0B?style=for-the-badge)](https://github.com/pippopil/Mp3pro-/releases)
@@ -11,13 +11,13 @@
 2. **Автомобильные головные устройства (ГУ) на Android 5.1–9.0** (в частности **Changan UNI-S**) — flavor `car` (`MP3PlayerPro-Car.apk`, `targetSdk = 28`, чистая подпись v1+v2 без v3/v4 и без `dependenciesInfo`, встроенный перехватчик аудиосессий против конфликтов сторонних эквалайзеров).
 
 Репозиторий: **https://github.com/pippopil/Mp3pro-**  
-Актуальная версия: **`v1.1.3`** (`versionCode = 10103` детерминированный, `versionName = "1.1.3"`), двойной релиз **`v1.1.3`** (Standard + Car) и **`v1.1.3-car`** (Car HU).
+Актуальная версия: **`v1.1.4`** (`versionCode = 10104` детерминированный, `versionName = "1.1.4"`), двойной релиз **`v1.1.4`** (Standard + Car) и **`v1.1.4-car`** (Car HU).
 
 ---
 
 ## 📋 Содержание
 
-1. [Актуальный функционал (v1.1.3)](#-актуальный-функционал-v113)
+1. [Актуальный функционал (v1.1.4)](#-актуальный-функционал-v114)
 2. [Архитектура проекта и карта файлов](#-архитектура-проекта-и-карта-файлов)
 3. [Критически важные инженерные правила и ограничения](#-критически-важные-инженерные-правила-и-ограничения)
 4. [Тестирование и CI/CD (двойной релиз)](#-тестирование-и-cicd-двойной-релиз)
@@ -25,7 +25,7 @@
 
 ---
 
-## 🚀 Актуальный функционал (v1.1.3)
+## 🚀 Актуальный функционал (v1.1.4)
 
 ### 1. 🚗 Режим автомобильного ГУ (Car Edition) и Android Auto
 * **Car Audio Session Interceptor & Bypass Switch (`GlobalAudioSessionInterceptor`):** предотвращает краши `AudioEffect` и конфликты со сторонними автозапускающимися эквалайзерами (Poweramp Equalizer, Viper4Android, Wavelet, штатный DSP) на Android 5.1–9.0 ГУ. В сборке `car` обход включён по умолчанию и всегда доступен для переключения в Настройках и на экране Эквалайзера.
@@ -69,7 +69,7 @@
 
 | Файл / Пакет | Назначение |
 | :--- | :--- |
-| `app/build.gradle.kts` | Детерминированный `versionCode` из `versionName` (`1.1.3` → `10103`), `compileSdk = 34`, flavours `standard` (`targetSdk = 34`) и `car` (`targetSdk = 28`), R8 minification, fail-fast release signing (v1+v2), `dependenciesInfo = false`. |
+| `app/build.gradle.kts` | Детерминированный `versionCode` из `versionName` (`1.1.4` → `10104`), `compileSdk = 34`, flavours `standard` (`targetSdk = 34`) и `car` (`targetSdk = 28`), R8 minification, fail-fast release signing (v1+v2), `dependenciesInfo = false`. |
 | `gradle/libs.versions.toml` | Версии зависимостей: Media3 `1.4.1`, Compose BOM, Guava, OkHttp, Coil, Security Crypto, JUnit. |
 | `app/src/main/AndroidManifest.xml` | Разрешения, `FileProvider`, `automotive_app_desc`, `MediaNotificationService`, `DynamicIslandOverlayService`, `AudioSessionReceiver`, `GlobalEqualizerService`, `PlayerWidgetProvider`. |
 | `app/src/main/java/com/tohsoft/music/MainActivity.kt` | Точка входа, `MediaSessionCompat` для ГУ/руля/AVRCP (из AndroidX `androidx.media:media`), привязка `MediaNotificationService.MediaCallbacks`, акселерометр Shake-to-Skip (отключается в `onPause`/`onDestroy` и на Car Edition), навигация Compose. |
@@ -114,12 +114,13 @@
 ### Постоянная подпись Keystore и выпуск релиза
 Постоянный релизный ключ сохранён в **GitHub Actions Secrets** (`SIGNING_KEY`, `KEY_ALIAS`, `KEY_STORE_PASSWORD`, `KEY_PASSWORD`), поэтому обновления ставятся поверх без потери данных.
 
-* **Каждый `push` и `pull_request` в `main`** запускает только job **`ci`**: unit-тесты (`standard` + `car`) и сборку debug APK для проверки без публикации релиза.
-* **Публикация подписанных APK/AAB и GitHub Releases (`v*` + `v*-car`)** выполняется **строго по пушу тега `v*`** (или вручную через `workflow_dispatch` с указанием тега):
+* **Каждый `pull_request` в `main`** запускает только job **`ci`**: unit-тесты (`standard` + `car`) и сборку debug APK без публикации релиза.
+* **Каждый `push` в `main`** после успешного `ci` автоматически вычисляет следующую patch-версию (выше последнего тега `vX.Y.Z` и `defaultVersionName` в `app/build.gradle.kts`), собирает подписанные APK/AAB и публикует свежие GitHub Releases **`vX.Y.Z`** и **`vX.Y.Z-car`**.
+* **Ручной запуск / пуш тега `v*`** также поддерживается (через `workflow_dispatch` или `git push origin vX.Y.Z`).
 
 ```bash
-git tag -a v1.1.3 -m "Release v1.1.3"
-git push origin v1.1.3
+git tag -a v1.1.4 -m "Release v1.1.4"
+git push origin v1.1.4
 ```
 
 ---

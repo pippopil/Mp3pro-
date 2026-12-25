@@ -1,4 +1,4 @@
-name: Android CI & Tag-Only Release
+name: Android CI & Auto Release
 
 on:
   pull_request:
@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Тег для ручной публикации релиза (формат vX.Y.Z, например v1.1.3). Оставьте пустым для CI-проверки без релиза.'
+        description: 'Тег для ручной публикации релиза (формат vX.Y.Z, например v1.1.4). Оставьте пустым для автоматического повышения версии.'
         required: false
         default: ''
       is_prerelease:
@@ -26,7 +26,7 @@ permissions:
 
 concurrency:
   group: android-ci-release-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   ci:
@@ -73,32 +73,52 @@ jobs:
             app/build/outputs/apk/car/debug/app-car-debug.apk
 
   release:
-    name: Release · Signed Standard & Car APKs (v* tags only)
+    name: Release · Signed Standard & Car APKs
     needs: ci
     if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
       (startsWith(github.ref, 'refs/tags/v') && !endsWith(github.ref, '-car')) ||
-      (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+      github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
       contents: write
 
     steps:
-      - name: 📥 Checkout tagged commit
+      - name: 📥 Checkout commit
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: 🏷️ Validate Tag & Resolve Semantic Version
+      - name: 🏷️ Resolve / Auto-Bump Semantic Version Tag
         id: tag_meta
         run: |
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             RELEASE_TAG="${GITHUB_REF#refs/tags/}"
-          else
+          elif [[ "${{ github.event_name }}" == "workflow_dispatch" && -n "${{ inputs.release_tag }}" ]]; then
             RELEASE_TAG="${{ inputs.release_tag }}"
+          else
+            git fetch --tags --force || true
+            DEFAULT_VER=$(grep -oE 'val defaultVersionName = "[0-9]+\.[0-9]+\.[0-9]+"' app/build.gradle.kts | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)
+            DEFAULT_VER="${DEFAULT_VER:-1.1.4}"
+            LATEST_TAG=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' | sort -V | tail -n 1 || true)
+            if [ -z "$LATEST_TAG" ]; then
+              NEXT_VER="$DEFAULT_VER"
+            else
+              IFS='.' read -r LMJ LMN LPT <<< "$LATEST_TAG"
+              NEXT_FROM_TAG="${LMJ}.${LMN}.$((LPT + 1))"
+              HIGHEST=$(printf '%s\n%s\n' "$DEFAULT_VER" "$NEXT_FROM_TAG" | sort -V | tail -n 1)
+              if [ "$HIGHEST" == "$LATEST_TAG" ]; then
+                NEXT_VER="$NEXT_FROM_TAG"
+              else
+                NEXT_VER="$HIGHEST"
+              fi
+            fi
+            RELEASE_TAG="v${NEXT_VER}"
+            echo "Auto-resolved next release tag: $RELEASE_TAG (default=$DEFAULT_VER, latestTag=${LATEST_TAG:-none})"
           fi
 
           if [[ ! "$RELEASE_TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?)$ ]] || [[ "$RELEASE_TAG" == *-car ]]; then
-            echo "::error::Invalid release tag '$RELEASE_TAG'. Expected format vX.Y.Z (e.g. v1.1.3) without -car suffix."
+            echo "::error::Invalid release tag '$RELEASE_TAG'. Expected format vX.Y.Z (e.g. v1.1.4) without -car suffix."
             exit 1
           fi
 
@@ -254,7 +274,7 @@ jobs:
           body: |
             ### 🎵 MP3 Player Pro ${{ env.RELEASE_TAG }} — Standard + Car Head Unit
 
-            Сборка выполнена строго по тегу `${{ env.RELEASE_TAG }}` (коммит `${{ env.SHORT_SHA }}`, ${{ env.BUILD_DATE_UTC }}) и подписана постоянным release-ключом (чистая подпись v1+v2).
+            Сборка выполнена для тега `${{ env.RELEASE_TAG }}` (коммит `${{ env.SHORT_SHA }}`, ${{ env.BUILD_DATE_UTC }}) и подписана постоянным release-ключом (чистая подпись v1+v2).
 
             #### 📦 Файлы релиза:
             * 🚗 **`MP3PlayerPro-Car.apk`** — **для автомобильного ГУ** (`Android 5.1–9.0+`, нативный `targetSdk 28`, кэш **32 / 64 / 128 МБ**, обход конфликта эквалайзеров включён по умолчанию)
