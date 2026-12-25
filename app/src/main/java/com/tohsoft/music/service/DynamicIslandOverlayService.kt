@@ -2,7 +2,9 @@ package com.tohsoft.music.service
 
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
+import android.app.ActivityManager
 import android.app.ActivityOptions
+import android.app.AppOpsManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
@@ -13,11 +15,16 @@ import android.content.IntentFilter
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.Process
+import android.os.SystemClock
+import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -26,6 +33,7 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -54,6 +62,9 @@ class DynamicIslandOverlayService : Service() {
     private var isScreenInteractive: Boolean = true
     private var lastKnownIsPlaying: Boolean = false
     private var screenReceiverRegistered: Boolean = false
+    private var lastOpenAttemptMs: Long = 0L
+    private var pendingIntentFallbackRunnable: Runnable? = null
+    private var blockedHintRunnable: Runnable? = null
 
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -203,17 +214,62 @@ class DynamicIslandOverlayService : Service() {
         } catch (_: Exception) {}
     }
 
-    private fun openMainApp() {
-        val launchIntent = Intent(this, MainActivity::class.java).apply {
-            action = Intent.ACTION_MAIN
-            addCategory(Intent.CATEGORY_LAUNCHER)
-            addFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                    Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED or
-                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
-            )
+    private fun buildOpenAppIntent(): Intent {
+        return Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
         }
+    }
+
+    private fun buildBalOptionsBundle(): Bundle? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return null
+        return try {
+            val options = ActivityOptions.makeBasic()
+                .setPendingIntentBackgroundActivityStartMode(
+                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                )
+            // On Android 15 (API 35) / HyperOS 2 also opt in as PendingIntent creator via reflection
+            // so the project keeps compiling cleanly against compileSdk = 34.
+            try {
+                val method = ActivityOptions::class.java.getMethod(
+                    "setPendingIntentCreatorBackgroundActivityStartMode",
+                    Int::class.javaPrimitiveType
+                )
+                method.invoke(options, ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+            } catch (_: Throwable) {}
+            options.toBundle()
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun moveExistingTaskToFront(): Boolean {
+        return try {
+            val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return false
+            val tasks = am.appTasks ?: return false
+            val targetTask = tasks.firstOrNull { task ->
+                val baseIntent = try {
+                    task.taskInfo?.baseIntent
+                } catch (_: Throwable) {
+                    null
+                }
+                val comp = baseIntent?.component
+                comp?.packageName == packageName ||
+                    comp?.className == MainActivity::class.java.name
+            } ?: tasks.firstOrNull()
+            if (targetTask != null) {
+                targetTask.moveToFront()
+                true
+            } else {
+                false
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun sendOpenPendingIntent(launchIntent: Intent) {
         val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         } else {
@@ -221,13 +277,9 @@ class DynamicIslandOverlayService : Service() {
         }
         try {
             val pendingIntent = PendingIntent.getActivity(this, REQUEST_CODE_OPEN_APP, launchIntent, piFlags)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                val options = ActivityOptions.makeBasic()
-                    .setPendingIntentBackgroundActivityStartMode(
-                        ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
-                    )
-                    .toBundle()
-                pendingIntent.send(this, 0, null, null, null, null, options)
+            val balOptions = buildBalOptionsBundle()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && balOptions != null) {
+                pendingIntent.send(this, 0, null, null, null, null, balOptions)
             } else {
                 pendingIntent.send()
             }
@@ -236,6 +288,63 @@ class DynamicIslandOverlayService : Service() {
                 startActivity(launchIntent)
             } catch (_: Throwable) {}
         }
+    }
+
+    private fun cancelPendingOpenChecks() {
+        pendingIntentFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingIntentFallbackRunnable = null
+        blockedHintRunnable?.let { mainHandler.removeCallbacks(it) }
+        blockedHintRunnable = null
+    }
+
+    private fun openMainApp() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastOpenAttemptMs < OPEN_DEBOUNCE_MS) return
+        lastOpenAttemptMs = now
+
+        cancelPendingOpenChecks()
+
+        val launchIntent = buildOpenAppIntent()
+
+        // 1) Instant resume when MainActivity's task is already alive in recents
+        val movedTask = moveExistingTaskToFront()
+
+        // 2) Direct startActivity from the visible TYPE_APPLICATION_OVERLAY window (BAL-exempt on Android 10–15)
+        try {
+            startActivity(launchIntent)
+        } catch (_: Throwable) {
+            sendOpenPendingIntent(launchIntent)
+        }
+
+        // 3) Fallback via PendingIntent with API 34+/35+ BAL flags if Activity hasn't become visible yet
+        val fallback = Runnable {
+            pendingIntentFallbackRunnable = null
+            if (!MainActivity.isActivityVisible) {
+                if (!movedTask) {
+                    moveExistingTaskToFront()
+                }
+                sendOpenPendingIntent(launchIntent)
+            }
+        }
+        pendingIntentFallbackRunnable = fallback
+        mainHandler.postDelayed(fallback, 240L)
+
+        // 4) Silent OEM block detector (Xiaomi HyperOS / MIUI "Display pop-up windows while running in background")
+        val hint = Runnable {
+            blockedHintRunnable = null
+            if (!MainActivity.isActivityVisible) {
+                val message = if (isBackgroundPopupDenied(this)) {
+                    "Разрешите «Всплывающие окна в фоне» для MP3 Player Pro в настройках Xiaomi/HyperOS"
+                } else {
+                    "Система заблокировала переход из островка — проверьте разрешения автозапуска и всплывающих окон"
+                }
+                try {
+                    Toast.makeText(applicationContext, message, Toast.LENGTH_LONG).show()
+                } catch (_: Throwable) {}
+            }
+        }
+        blockedHintRunnable = hint
+        mainHandler.postDelayed(hint, 650L)
     }
 
     private fun showOrUpdateOverlay(title: String, artist: String) {
@@ -275,7 +384,8 @@ class DynamicIslandOverlayService : Service() {
             WindowManager.LayoutParams.WRAP_CONTENT,
             layoutFlag,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
@@ -286,16 +396,13 @@ class DynamicIslandOverlayService : Service() {
             }
         }
 
-        val touchSlopPx = maxOf(ViewConfiguration.get(this).scaledTouchSlop, dp(10f))
-
-        val rootLayout = FrameLayout(this).apply {
-            setPadding(dp(4f), dp(2f), dp(4f), dp(2f))
-        }
+        val touchSlopPx = maxOf(ViewConfiguration.get(this).scaledTouchSlop, dp(14f))
+        val quickTapSlopPx = maxOf(touchSlopPx, dp(18f))
 
         val pillLayout = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            isClickable = true
+            isClickable = false
             isFocusable = false
             setPadding(dp(10f), dp(5f), dp(10f), dp(5f))
 
@@ -305,27 +412,39 @@ class DynamicIslandOverlayService : Service() {
                 setColor(Color.parseColor("#F0080D1A"))
                 setStroke(dp(1.2f), Color.parseColor("#10B981"))
             }
+        }
 
-            // Нажатие гарантированно разворачивает плеер поверх любого открытого приложения
+        val rootLayout = FrameLayout(this).apply {
+            setPadding(dp(4f), dp(3f), dp(4f), dp(3f))
+            isClickable = true
+            isFocusable = false
+            contentDescription = "Открыть MP3 Player Pro"
+
+            // Нажатие (включая доступность/TalkBack) разворачивает плеер поверх любого открытого приложения
             setOnClickListener {
                 openMainApp()
             }
 
-            // Перетаскивание островка с сохранением позиции и достаточным порогом, чтобы обычный тап не терялся
+            // Единая обработка нажатия и перетаскивания по всей площади островка с визуальным откликом
             var initialX = 0
             var initialY = 0
             var initialTouchX = 0f
             var initialTouchY = 0f
+            var downEventTime = 0L
             var isDragging = false
 
-            setOnTouchListener { v, event ->
+            setOnTouchListener { _, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         initialX = params.x
                         initialY = params.y
                         initialTouchX = event.rawX
                         initialTouchY = event.rawY
+                        downEventTime = event.eventTime
                         isDragging = false
+                        pillLayout.alpha = 0.78f
+                        pillLayout.scaleX = 0.96f
+                        pillLayout.scaleY = 0.96f
                         true
                     }
                     MotionEvent.ACTION_MOVE -> {
@@ -336,24 +455,43 @@ class DynamicIslandOverlayService : Service() {
                             params.x = (initialX + dx).coerceIn(-maxOffsetX, maxOffsetX)
                             params.y = (initialY + dy).coerceIn(0, maxOffsetY)
                             try {
-                                windowManager?.updateViewLayout(overlayLayout ?: rootLayout, params)
+                                windowManager?.updateViewLayout(overlayLayout ?: this, params)
                             } catch (_: Exception) {}
                         }
                         true
                     }
                     MotionEvent.ACTION_UP -> {
-                        if (isDragging) {
+                        pillLayout.alpha = 1f
+                        pillLayout.scaleX = 1f
+                        pillLayout.scaleY = 1f
+                        val dx = event.rawX - initialTouchX
+                        val dy = event.rawY - initialTouchY
+                        val elapsed = event.eventTime - downEventTime
+                        val distSq = (dx * dx) + (dy * dy)
+                        val isTap = !isDragging || (elapsed < 180L && distSq <= quickTapSlopPx * quickTapSlopPx)
+                        if (isTap) {
+                            if (isDragging) {
+                                params.x = initialX
+                                params.y = initialY
+                                try {
+                                    windowManager?.updateViewLayout(overlayLayout ?: this, params)
+                                } catch (_: Exception) {}
+                            }
+                            isDragging = false
+                            openMainApp()
+                        } else {
                             isDragging = false
                             islandPrefs.edit()
                                 .putInt("island_x", params.x)
                                 .putInt("island_y", params.y)
                                 .apply()
-                        } else {
-                            v.performClick()
                         }
                         true
                     }
                     MotionEvent.ACTION_CANCEL -> {
+                        pillLayout.alpha = 1f
+                        pillLayout.scaleX = 1f
+                        pillLayout.scaleY = 1f
                         isDragging = false
                         true
                     }
@@ -449,6 +587,7 @@ class DynamicIslandOverlayService : Service() {
     }
 
     private fun removeOverlay() {
+        cancelPendingOpenChecks()
         isShowing = false
         activeInstance = null
         detachPlayerObserver()
@@ -481,6 +620,8 @@ class DynamicIslandOverlayService : Service() {
         const val EXTRA_ARTIST = "extra_artist"
         const val EXTRA_IS_PLAYING = "extra_is_playing"
         private const val REQUEST_CODE_OPEN_APP = 7701
+        private const val OPEN_DEBOUNCE_MS = 450L
+        private const val MIUI_OP_BACKGROUND_START_ACTIVITY = 10021
 
         @Volatile
         var isShowing: Boolean = false
@@ -488,6 +629,80 @@ class DynamicIslandOverlayService : Service() {
 
         @Volatile
         private var activeInstance: DynamicIslandOverlayService? = null
+
+        /**
+         * Отменяет отложенные проверки/подсказки запуска, как только MainActivity появилась на экране.
+         */
+        fun notifyAppOpened() {
+            val inst = activeInstance ?: return
+            inst.mainHandler.post {
+                inst.cancelPendingOpenChecks()
+            }
+        }
+
+        /**
+         * Проверяет, работает ли приложение на прошивке Xiaomi / Redmi / POCO (MIUI / HyperOS).
+         */
+        private fun isXiaomiRom(): Boolean {
+            val maker = Build.MANUFACTURER.orEmpty().lowercase()
+            val brand = Build.BRAND.orEmpty().lowercase()
+            return maker.contains("xiaomi") ||
+                maker.contains("redmi") ||
+                maker.contains("poco") ||
+                brand.contains("xiaomi") ||
+                brand.contains("redmi") ||
+                brand.contains("poco")
+        }
+
+        /**
+         * Проверяет, заблокирован ли на Xiaomi / HyperOS / MIUI фоновый показ окон (AppOps op 10021).
+         */
+        fun isBackgroundPopupDenied(context: Context): Boolean {
+            if (!isXiaomiRom()) return false
+            return try {
+                val ops = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return false
+                val method = AppOpsManager::class.java.getMethod(
+                    "checkOpNoThrow",
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType,
+                    String::class.java
+                )
+                val mode = method.invoke(ops, MIUI_OP_BACKGROUND_START_ACTIVITY, Process.myUid(), context.packageName) as? Int
+                mode == AppOpsManager.MODE_IGNORED || mode == AppOpsManager.MODE_ERRORED
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        /**
+         * Открывает экран «Другие разрешения» Xiaomi/HyperOS (или карточку приложения в настройках),
+         * чтобы пользователь мог включить «Отображать всплывающие окна в фоне».
+         */
+        fun openBackgroundPopupSettings(context: Context): Boolean {
+            val candidates = listOf(
+                Intent("miui.intent.action.APP_PERM_EDITOR").apply {
+                    setClassName(
+                        "com.miui.securitycenter",
+                        "com.miui.permcenter.permissions.PermissionsEditorActivity"
+                    )
+                    putExtra("extra_pkgname", context.packageName)
+                },
+                Intent("miui.intent.action.APP_PERM_EDITOR").apply {
+                    putExtra("extra_pkgname", context.packageName)
+                },
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.parse("package:${context.packageName}")
+                }
+            )
+            for (intent in candidates) {
+                try {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(intent)
+                    return true
+                } catch (_: Throwable) {}
+            }
+            return false
+        }
 
         /**
          * Мгновенно обновляет название и исполнителя на плавающем островке, если он сейчас показан в свернутом режиме.

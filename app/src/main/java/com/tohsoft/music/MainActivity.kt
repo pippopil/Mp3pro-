@@ -329,6 +329,13 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                                 )
                                 startActivity(intent)
                                 Toast.makeText(this, "Разрешите показ поверх других приложений для островка", Toast.LENGTH_LONG).show()
+                            } else if (DynamicIslandOverlayService.isBackgroundPopupDenied(this)) {
+                                Toast.makeText(
+                                    this,
+                                    "Включите «Всплывающие окна в фоне», чтобы островок открывал плеер",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                                DynamicIslandOverlayService.openBackgroundPopupSettings(this)
                             } else {
                                 Toast.makeText(this, "Островок активен! При сворачивании появится у камеры 🐸", Toast.LENGTH_SHORT).show()
                             }
@@ -605,6 +612,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     override fun onStop() {
         super.onStop()
+        isActivityVisible = false
         viewModel.setAppForeground(false)
         val state = viewModel.uiState.value
         if (state.currentSong != null && state.isPlaying) {
@@ -637,6 +645,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     override fun onStart() {
         super.onStart()
+        isActivityVisible = true
+        DynamicIslandOverlayService.notifyAppOpened()
         viewModel.setAppForeground(true)
         val intent = Intent(this, DynamicIslandOverlayService::class.java).apply {
             action = DynamicIslandOverlayService.ACTION_HIDE
@@ -928,5 +938,11 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         } catch (_: Exception) {
             moveTaskToBack(true)
         }
+    }
+
+    companion object {
+        @Volatile
+        var isActivityVisible: Boolean = false
+            private set
     }
 }

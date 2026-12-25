@@ -43,6 +43,8 @@
 
     <!-- Разрешение для плавающего визуального островка фронтальной камеры при свернутом приложении -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- Перемещение уже запущенной задачи плеера на передний план при нажатии на плавающий островок -->
+    <uses-permission android:name="android.permission.REORDER_TASKS" />
 
     <!-- Разрешение на установку обновлений APK из приложения (In-App Update) -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
