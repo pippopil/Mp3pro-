@@ -87,8 +87,8 @@ fun CarVoiceOverlayHost(
         // Animated listening / feedback panel anchored near top-center so driver eyes stay close to the road
         AnimatedVisibility(
             visible = voiceState.isOverlayVisible,
-            enter = slideInVertically { -it / 2 } + fadeIn(tween(180)) + scaleIn(tween(200), initialScale = 0.94f),
-            exit = slideOutVertically { -it / 2 } + fadeOut(tween(160)) + scaleOut(tween(160), targetScale = 0.95f),
+            enter = slideInVertically { -it / 2 } + fadeIn(animationSpec = tween(180)) + scaleIn(animationSpec = tween(200), initialScale = 0.94f),
+            exit = slideOutVertically { -it / 2 } + fadeOut(animationSpec = tween(160)) + scaleOut(animationSpec = tween(160), targetScale = 0.95f),
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .padding(top = 54.dp, start = 16.dp, end = 16.dp)
@@ -127,10 +127,9 @@ fun CarVoiceOverlayHost(
                         }
 
                         Column(modifier = Modifier.weight(1f)) {
+                            val listeningFallback = stringResource(R.string.car_voice_listening)
                             Text(
-                                text = voiceState.feedbackText.ifBlank {
-                                    stringResource(R.string.car_voice_listening)
-                                },
+                                text = voiceState.feedbackText.ifBlank { listeningFallback },
                                 color = if (voiceState.isError) Color(0xFFFFB3B3) else Color.White,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
