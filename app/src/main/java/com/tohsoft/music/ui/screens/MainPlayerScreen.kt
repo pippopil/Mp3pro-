@@ -796,7 +796,7 @@ fun TopTabsBar(
     val activeAccount = remember(accounts, activeAccountId) {
         accounts.firstOrNull { it.id == activeAccountId }
     }
-    val isYandexActive = activeAccount?.provider == StreamingProvider.YANDEX ||
+    val isYandexActive = activeAccount?.providerId.equals(StreamingProvider.YANDEX.id, ignoreCase = true) ||
         activeAccount?.displayName?.contains("яндекс", ignoreCase = true) == true ||
         activeAccount?.displayName?.contains("yandex", ignoreCase = true) == true
 
@@ -1077,7 +1077,7 @@ fun TopTabsBar(
                     }
                     items(accounts, key = { it.id }) { acc ->
                         val isSelected = acc.id == activeAccountId
-                        val isYandex = acc.provider == StreamingProvider.YANDEX ||
+                        val isYandex = acc.providerId.equals(StreamingProvider.YANDEX.id, ignoreCase = true) ||
                             acc.displayName.contains("яндекс", ignoreCase = true)
                         val dotColor = if (isYandex) ColorYandexGold else Color(0xFF38BDF8)
                         val cleanName = remember(acc.displayName) {
@@ -4450,9 +4450,10 @@ fun YandexSyncModal(
                                                 if (isNotEmpty()) append(" · ")
                                                 append("${pl.trackCount} треков")
                                             }
-                                            if (!pl.description.isNullOrBlank()) {
+                                            val desc = pl.description
+                                            if (!desc.isNullOrBlank()) {
                                                 if (isNotEmpty()) append(" · ")
-                                                append(pl.description)
+                                                append(desc)
                                             }
                                         }.ifBlank { "Плейлист Яндекса" }
                                         Text(

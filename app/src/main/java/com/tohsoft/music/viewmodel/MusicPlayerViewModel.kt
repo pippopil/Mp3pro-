@@ -4488,10 +4488,11 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun downloadYandexPlaylist(summary: com.tohsoft.music.data.yandex.YandexPlaylistSummary, explicitToken: String = "") {
+        val uuid = summary.playlistUuid
         val ref = when {
             summary.isAlbum -> com.tohsoft.music.data.yandex.YandexPlaylistRef.Album(summary.kind)
-            !summary.playlistUuid.isNullOrBlank() && summary.owner.isBlank() ->
-                com.tohsoft.music.data.yandex.YandexPlaylistRef.Uuid(summary.playlistUuid)
+            !uuid.isNullOrBlank() && summary.owner.isBlank() ->
+                com.tohsoft.music.data.yandex.YandexPlaylistRef.Uuid(uuid)
             else -> com.tohsoft.music.data.yandex.YandexPlaylistRef.OwnerAndKind(summary.owner, summary.kind)
         }
         startYandexPlaylistDownload(ref, explicitToken, fallbackTitle = summary.title)
