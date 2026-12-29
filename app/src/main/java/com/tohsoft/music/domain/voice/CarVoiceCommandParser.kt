@@ -207,16 +207,21 @@ object CarVoiceCommandParser {
             return CarVoiceCommand.CycleRepeat
         }
 
-        // 5. Explicit playlist commands
+        // 5. Explicit playlist commands (check known named playlists before stripping "плейлист " prefix)
+        for (kw in PLAYLIST_KEYWORDS) {
+            if (normalized == kw ||
+                normalized == "включи $kw" ||
+                normalized == "поставь $kw" ||
+                normalized == "открой $kw" ||
+                normalized == "запусти $kw"
+            ) {
+                return CarVoiceCommand.PlayPlaylist(kw)
+            }
+        }
         for (prefix in PLAYLIST_PREFIXES) {
             if (normalized.startsWith(prefix)) {
                 val query = originalAfterPrefix(normalized, prefix)
                 if (query.isNotEmpty()) return CarVoiceCommand.PlayPlaylist(query)
-            }
-        }
-        for (kw in PLAYLIST_KEYWORDS) {
-            if (normalized == kw || normalized == "включи $kw" || normalized == "поставь $kw" || normalized == "открой $kw") {
-                return CarVoiceCommand.PlayPlaylist(kw)
             }
         }
 
