@@ -12,6 +12,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
@@ -29,6 +30,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
@@ -37,7 +41,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.material3.MaterialTheme
+import com.tohsoft.music.audio.voice.CarVoiceController
 import com.tohsoft.music.data.model.Song
+import com.tohsoft.music.domain.voice.CarVoiceCommand
 import com.tohsoft.music.service.DynamicIslandOverlayService
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.LaunchedEffect
@@ -45,8 +51,10 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import com.tohsoft.music.data.update.AppUpdateManager
+import com.tohsoft.music.ui.components.CarVoiceOverlayHost
 import com.tohsoft.music.ui.screens.MainPlayerScreen
 import com.tohsoft.music.viewmodel.MusicPlayerViewModel
+import com.tohsoft.music.viewmodel.RepeatMode
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -70,6 +78,193 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private var lastShakeTimestamp: Long = 0
     private val gravityFilter = FloatArray(3)
     private var gravityInitialized = false
+
+    private var carVoiceController: CarVoiceController? = null
+    private var pendingEnableWakeMode = false
+
+    private val voicePermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val enableWake = pendingEnableWakeMode
+        pendingEnableWakeMode = false
+        if (granted) {
+            if (enableWake) {
+                carVoiceController?.setWakeModeEnabled(true)
+            } else {
+                carVoiceController?.startListening()
+            }
+        } else {
+            Toast.makeText(
+                this,
+                getString(R.string.car_voice_permission_denied),
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    private fun toggleCarWakeModeWithPermission(enable: Boolean) {
+        val controller = carVoiceController ?: return
+        if (!enable) {
+            controller.setWakeModeEnabled(false)
+            return
+        }
+        val granted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            controller.setWakeModeEnabled(true)
+        } else {
+            pendingEnableWakeMode = true
+            voicePermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    private fun startCarVoiceWithPermission() {
+        val controller = carVoiceController ?: return
+        if (controller.state.value.isListening) {
+            controller.stopListening()
+            return
+        }
+        val granted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            controller.startListening()
+        } else {
+            pendingEnableWakeMode = false
+            voicePermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    private fun setRepeatModeTarget(target: RepeatMode) {
+        var safety = 0
+        while (viewModel.uiState.value.repeatMode != target && safety < 3) {
+            viewModel.toggleRepeat()
+            safety++
+        }
+    }
+
+    private fun executeCarVoiceCommand(command: CarVoiceCommand): String {
+        val state = viewModel.uiState.value
+        return when (command) {
+            CarVoiceCommand.Play -> {
+                if (!state.isPlaying) viewModel.togglePlayPause()
+                "Воспроизведение"
+            }
+            CarVoiceCommand.Pause -> {
+                if (state.isPlaying) viewModel.togglePlayPause()
+                "Пауза"
+            }
+            CarVoiceCommand.Next -> {
+                viewModel.nextSong()
+                "Следующий трек"
+            }
+            CarVoiceCommand.Previous -> {
+                viewModel.prevSong()
+                "Предыдущий трек"
+            }
+            CarVoiceCommand.VolumeUp -> CarVoiceController.adjustMediaVolume(this, AudioManager.ADJUST_RAISE)
+            CarVoiceCommand.VolumeDown -> CarVoiceController.adjustMediaVolume(this, AudioManager.ADJUST_LOWER)
+            CarVoiceCommand.Mute -> CarVoiceController.setMediaMuted(this, true)
+            CarVoiceCommand.Unmute -> CarVoiceController.setMediaMuted(this, false)
+            CarVoiceCommand.ToggleShuffle -> {
+                viewModel.toggleShuffle()
+                if (!state.isShuffle) "Перемешивание включено" else "Перемешивание выключено"
+            }
+            CarVoiceCommand.ShuffleOn -> {
+                if (!state.isShuffle) viewModel.toggleShuffle()
+                "Перемешивание включено"
+            }
+            CarVoiceCommand.ShuffleOff -> {
+                if (state.isShuffle) viewModel.toggleShuffle()
+                "По порядку"
+            }
+            CarVoiceCommand.CycleRepeat -> {
+                viewModel.toggleRepeat()
+                "Режим повтора изменён"
+            }
+            CarVoiceCommand.RepeatOne -> {
+                setRepeatModeTarget(RepeatMode.ONE)
+                "Повтор одного трека"
+            }
+            CarVoiceCommand.RepeatAll -> {
+                setRepeatModeTarget(RepeatMode.ALL)
+                "Повтор плейлиста"
+            }
+            CarVoiceCommand.RepeatOff -> {
+                setRepeatModeTarget(RepeatMode.NONE)
+                "Повтор выключен"
+            }
+            is CarVoiceCommand.SeekForward -> {
+                val target = (state.currentPositionMs + command.seconds * 1000L)
+                    .coerceAtMost(state.durationMs.coerceAtLeast(0L))
+                viewModel.seekTo(target)
+                "Вперёд на ${command.seconds} сек"
+            }
+            is CarVoiceCommand.SeekBackward -> {
+                val target = (state.currentPositionMs - command.seconds * 1000L).coerceAtLeast(0L)
+                viewModel.seekTo(target)
+                "Назад на ${command.seconds} сек"
+            }
+            CarVoiceCommand.OpenEqualizer -> {
+                viewModel.openEqualizer()
+                "Эквалайзер"
+            }
+            CarVoiceCommand.BassMore -> {
+                val next = (state.bassBoost + 15).coerceAtMost(100)
+                viewModel.setBassBoost(next)
+                "Бас: $next%"
+            }
+            CarVoiceCommand.BassLess -> {
+                val next = (state.bassBoost - 15).coerceAtLeast(0)
+                viewModel.setBassBoost(next)
+                "Бас: $next%"
+            }
+            is CarVoiceCommand.PlayPlaylist -> {
+                val q = command.query.lowercase().replace('ё', 'е')
+                val ymMatch = state.yandexUserPlaylists.firstOrNull {
+                    it.title.lowercase().replace('ё', 'е').contains(q)
+                }
+                if (ymMatch != null) {
+                    viewModel.playYandexPlaylistOnline(ymMatch)
+                    "Яндекс: ${ymMatch.title}"
+                } else {
+                    val localMatch = state.userPlaylists.firstOrNull {
+                        it.name.lowercase().replace('ё', 'е').contains(q)
+                    }
+                    if (localMatch != null) {
+                        viewModel.playPlaylist(localMatch.id)
+                        "Плейлист: ${localMatch.name}"
+                    } else if (q.contains("любим") || q.contains("нравит")) {
+                        viewModel.playSmartPlaylist("most_played", "Любимые")
+                        "Любимые треки"
+                    } else {
+                        viewModel.setTab(2)
+                        "Плейлист «${command.query}» не найден"
+                    }
+                }
+            }
+            is CarVoiceCommand.PlayQuery -> {
+                val q = command.query.lowercase().replace('ё', 'е')
+                val songMatch = state.songs.firstOrNull { song ->
+                    song.title.lowercase().replace('ё', 'е').contains(q) ||
+                        song.artist.lowercase().replace('ё', 'е').contains(q)
+                }
+                if (songMatch != null) {
+                    viewModel.playSong(songMatch)
+                    viewModel.openFullPlayer()
+                    "Играет: ${songMatch.title}"
+                } else {
+                    viewModel.onSearchQueryChanged(command.query)
+                    viewModel.setTab(0)
+                    "Поиск: ${command.query}"
+                }
+            }
+            is CarVoiceCommand.Unknown -> "Не распознано"
+        }
+    }
 
     private val bluetoothPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -170,6 +365,19 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         }
 
         viewModel = ViewModelProvider(this)[MusicPlayerViewModel::class.java]
+        if (BuildConfig.IS_CAR_EDITION) {
+            carVoiceController = CarVoiceController(
+                context = this,
+                isMusicPlaying = { viewModel.uiState.value.isPlaying },
+                onPauseForListening = {
+                    if (viewModel.uiState.value.isPlaying) viewModel.togglePlayPause()
+                },
+                onResumeAfterCancel = {
+                    if (!viewModel.uiState.value.isPlaying) viewModel.togglePlayPause()
+                },
+                onCommand = { command -> executeCarVoiceCommand(command) }
+            )
+        }
         setupCarMediaSession()
         handleIncomingIntent(intent)
 
@@ -244,6 +452,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     viewModel.consumePendingInstallApk()
                 }
 
+                Box(modifier = Modifier.fillMaxSize()) {
                 MainPlayerScreen(
                     uiState = uiState,
                     onSongClick = { song -> viewModel.playSong(song) },
@@ -503,6 +712,18 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         }
                     }
                 )
+                val voiceController = carVoiceController
+                if (BuildConfig.IS_CAR_EDITION && voiceController != null) {
+                    val voiceState by voiceController.state.collectAsState()
+                    CarVoiceOverlayHost(
+                        voiceState = voiceState,
+                        onMicClick = { startCarVoiceWithPermission() },
+                        onDismiss = { voiceController.dismissOverlay() },
+                        onQuickCommand = { phrase -> voiceController.runQuickCommand(phrase) },
+                        onToggleWakeMode = { enable -> toggleCarWakeModeWithPermission(enable) }
+                    )
+                }
+                }
             }
         }
     }
@@ -512,10 +733,16 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         viewModel.refreshStoragePermissions()
         viewModel.refreshAudioOutputState(loadPaired = viewModel.uiState.value.isBluetoothDialogOpen)
         updateAccelerometerRegistration(viewModel.uiState.value.shakeToSkip)
+        if (BuildConfig.IS_CAR_EDITION &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        ) {
+            carVoiceController?.onHostResume()
+        }
     }
 
     override fun onPause() {
         super.onPause()
+        carVoiceController?.onHostPause()
         updateAccelerometerRegistration(false)
         viewModel.persistPlaybackSnapshotNow()
     }
@@ -892,6 +1119,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         carMediaSession?.isActive = false
         carMediaSession?.release()
         carMediaSession = null
+        carVoiceController?.release()
+        carVoiceController = null
         MediaNotificationService.mediaCallbacks = null
         super.onDestroy()
     }

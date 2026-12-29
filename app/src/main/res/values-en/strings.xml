@@ -24,4 +24,12 @@
     <string name="player_action_more">More</string>
     <string name="yandex_playlist_online_badge">Yandex Music · online</string>
     <string name="yandex_back_to_library">Back to library</string>
+    <string name="car_voice_start">Voice control</string>
+    <string name="car_voice_stop">Stop listening</string>
+    <string name="car_voice_listening">Listening for command…</string>
+    <string name="car_voice_permission_denied">Allow microphone access to use voice control on the head unit</string>
+    <string name="car_voice_wake_label">Wake phrase “Hey player”</string>
+    <string name="car_voice_wake_on">ON · listening for “Hey player”</string>
+    <string name="car_voice_wake_off">OFF</string>
+    <string name="car_voice_wake_hint">Say “Hey player” or “Hey player, next”</string>
 </resources>

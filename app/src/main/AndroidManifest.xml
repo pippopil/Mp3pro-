@@ -58,6 +58,9 @@
         android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
+    <!-- Голосовое управление воспроизведением в автомобильной версии (Car HU Edition) -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
     <!-- Видимость сторонних системных эквалайзеров (Poweramp Equalizer и др.) для авто-защиты от конфликта звука -->
     <queries>
         <package android:name="com.maxmpz.equalizer" />
@@ -75,6 +78,9 @@
         </intent>
         <intent>
             <action android:name="android.media.action.DISPLAY_AUDIO_EFFECT_CONTROL_PANEL" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
         </intent>
     </queries>
 

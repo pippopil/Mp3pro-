@@ -24,4 +24,12 @@
     <string name="player_action_more">Ещё</string>
     <string name="yandex_playlist_online_badge">Яндекс Музыка · онлайн</string>
     <string name="yandex_back_to_library">К библиотеке</string>
+    <string name="car_voice_start">Голосовое управление</string>
+    <string name="car_voice_stop">Остановить прослушивание</string>
+    <string name="car_voice_listening">Слушаю команду…</string>
+    <string name="car_voice_permission_denied">Разрешите доступ к микрофону для голосового управления на ГУ</string>
+    <string name="car_voice_wake_label">Активация «Эй плеер»</string>
+    <string name="car_voice_wake_on">ВКЛ · слушаю «Эй плеер»</string>
+    <string name="car_voice_wake_off">ВЫКЛ</string>
+    <string name="car_voice_wake_hint">Скажите «Эй плеер» или «Эй плеер, дальше»</string>
 </resources>
