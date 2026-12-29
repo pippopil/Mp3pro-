@@ -166,6 +166,9 @@ data class PlayerUiState(
     val isDownloadingYandexPlaylist: Boolean = false,
     val yandexPlaylistDownloadProgress: Int = 0,
     val yandexPlaylistDownloadStatus: String = "",
+    val loadingYandexPlaylistKey: String? = null,
+    val activeYandexPlaylistTitle: String? = null,
+    val activeYandexPlaylistKey: String? = null,
     val isSearchingCover: Boolean = false,
     val coverSearchMessage: String = "",
     val activeGenreFilter: String = "Все",
@@ -2253,6 +2256,12 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun setTab(index: Int) {
         _uiState.update { it.copy(activeTab = index) }
+        if (index == 2 && _uiState.value.yandexUserPlaylists.isEmpty() && !_uiState.value.isLoadingYandexPlaylists) {
+            val savedToken = resolveSavedYandexToken()
+            if (savedToken.isNotBlank()) {
+                loadYandexUserPlaylists(savedToken)
+            }
+        }
     }
 
     fun openFullPlayer() {
@@ -3664,6 +3673,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
      * 2) затем загружает строго треки выбранного аккаунта (или локальные/USB при accountId == null).
      */
     fun selectActiveAccount(accountId: String?) {
+        yandexPlaylistStreamJob?.cancel()
         streamResolveJob?.cancel()
         prefetchJob?.cancel()
         withController(enqueueIfDisconnected = false) {
@@ -3676,6 +3686,9 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         _uiState.update { state ->
             state.copy(
                 activeAccountId = accountId,
+                activeYandexPlaylistTitle = null,
+                activeYandexPlaylistKey = null,
+                loadingYandexPlaylistKey = null,
                 songs = emptyList(),
                 filteredSongs = emptyList(),
                 currentSong = null,
@@ -4195,6 +4208,9 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         state.copy(
                             streamingAccounts = allAccounts,
                             activeAccountId = yandexAccId,
+                            activeYandexPlaylistTitle = null,
+                            activeYandexPlaylistKey = null,
+                            loadingYandexPlaylistKey = null,
                             songs = tagged,
                             filteredSongs = sorted,
                             currentSong = sorted.firstOrNull(),
@@ -4382,10 +4398,12 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 _uiState.update { state ->
                     val newSongs = state.songs.map { if (it.id == song.id) offlineSong else it }
                     val newFiltered = state.filteredSongs.map { if (it.id == song.id) offlineSong else it }
+                    val newQueue = state.playbackQueue.map { if (it.id == song.id) offlineSong else it }
                     val newCurrent = if (state.currentSong?.id == song.id) offlineSong else state.currentSong
                     state.copy(
                         songs = newSongs,
                         filteredSongs = newFiltered,
+                        playbackQueue = newQueue,
                         currentSong = newCurrent,
                         streamingAccounts = updatedAccounts,
                         statusToastMessage = "Скачано в MP3: ${song.artist} — ${song.title}"
@@ -4419,6 +4437,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private var yandexPlaylistDownloadJob: Job? = null
+    private var yandexPlaylistStreamJob: Job? = null
 
     private fun resolveSavedYandexToken(explicitToken: String = ""): String {
         val fromArg = yandexRepository.sanitizeToken(explicitToken)
@@ -4488,14 +4507,176 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun downloadYandexPlaylist(summary: com.tohsoft.music.data.yandex.YandexPlaylistSummary, explicitToken: String = "") {
-        val uuid = summary.playlistUuid
-        val ref = when {
-            summary.isAlbum -> com.tohsoft.music.data.yandex.YandexPlaylistRef.Album(summary.kind)
-            !uuid.isNullOrBlank() && summary.owner.isBlank() ->
-                com.tohsoft.music.data.yandex.YandexPlaylistRef.Uuid(uuid)
-            else -> com.tohsoft.music.data.yandex.YandexPlaylistRef.OwnerAndKind(summary.owner, summary.kind)
+        startYandexPlaylistDownload(summary.toPlaylistRef(), explicitToken, fallbackTitle = summary.title)
+    }
+
+    /**
+     * Запускает отдельный плейлист или релиз Яндекс Музыки в режиме онлайн-стриминга (320 kbps + умный кэш).
+     */
+    fun playYandexPlaylistOnline(summary: com.tohsoft.music.data.yandex.YandexPlaylistSummary, explicitToken: String = "") {
+        startYandexPlaylistOnlineStream(
+            ref = summary.toPlaylistRef(),
+            explicitToken = explicitToken,
+            fallbackTitle = summary.title,
+            playlistKey = summary.uniqueKey
+        )
+    }
+
+    /**
+     * Открывает и воспроизводит онлайн произвольный плейлист Яндекс Музыки по ссылке (или owner:kind).
+     */
+    fun playYandexPlaylistOnlineByUrl(rawUrlOrRef: String, explicitToken: String = "") {
+        val ref = YandexMusicRepository.parsePlaylistReference(rawUrlOrRef)
+        if (ref == null) {
+            _uiState.update {
+                it.copy(
+                    yandexPlaylistDownloadStatus = "Неверная ссылка. Пример: https://music.yandex.ru/users/yamusic-daily/playlists/12345"
+                )
+            }
+            return
         }
-        startYandexPlaylistDownload(ref, explicitToken, fallbackTitle = summary.title)
+        val key = when (ref) {
+            is com.tohsoft.music.data.yandex.YandexPlaylistRef.OwnerAndKind -> "pl:${ref.owner.lowercase()}:${ref.kind}"
+            is com.tohsoft.music.data.yandex.YandexPlaylistRef.Uuid -> "uuid:${ref.uuid}"
+            is com.tohsoft.music.data.yandex.YandexPlaylistRef.Album -> "album:${ref.albumId}"
+        }
+        startYandexPlaylistOnlineStream(ref, explicitToken, fallbackTitle = null, playlistKey = key)
+    }
+
+    private fun startYandexPlaylistOnlineStream(
+        ref: com.tohsoft.music.data.yandex.YandexPlaylistRef,
+        explicitToken: String,
+        fallbackTitle: String?,
+        playlistKey: String
+    ) {
+        val token = resolveSavedYandexToken(explicitToken)
+        if (token.isBlank()) {
+            _uiState.update {
+                it.copy(
+                    isYandexModalOpen = true,
+                    yandexPlaylistDownloadStatus = "Для онлайн-прослушивания плейлистов войдите через Яндекс ID или укажите OAuth-токен",
+                    statusToastMessage = "Войдите через Яндекс ID, чтобы слушать плейлисты онлайн"
+                )
+            }
+            return
+        }
+        if (!isNetworkAvailable()) {
+            _uiState.update {
+                it.copy(
+                    yandexPlaylistDownloadStatus = "Нет подключения к интернету для загрузки онлайн-плейлиста",
+                    statusToastMessage = "Нет сети — онлайн-плейлист недоступен"
+                )
+            }
+            return
+        }
+
+        yandexPlaylistStreamJob?.cancel()
+        yandexPlaylistStreamJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    loadingYandexPlaylistKey = playlistKey,
+                    yandexPlaylistDownloadStatus = "Открываем «${fallbackTitle ?: "плейлист"}» онлайн...",
+                    statusToastMessage = "Загрузка «${fallbackTitle ?: "плейлиста"}»..."
+                )
+            }
+            try {
+                val detailsResult = yandexRepository.fetchPlaylistDetails(token, ref)
+                if (detailsResult.isFailure) {
+                    val reason = detailsResult.exceptionOrNull()?.message ?: "ошибка сети"
+                    _uiState.update {
+                        it.copy(
+                            loadingYandexPlaylistKey = null,
+                            yandexPlaylistDownloadStatus = "Не удалось открыть плейлист: $reason",
+                            statusToastMessage = "Ошибка: $reason"
+                        )
+                    }
+                    return@launch
+                }
+                val details = detailsResult.getOrThrow()
+                val playlistTitle = details.title.ifBlank { fallbackTitle ?: "Плейлист Яндекс" }
+                val tracks = details.tracks
+                if (tracks.isEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            loadingYandexPlaylistKey = null,
+                            yandexPlaylistDownloadStatus = "Плейлист «$playlistTitle» пуст или недоступен",
+                            statusToastMessage = "Плейлист «$playlistTitle» пуст"
+                        )
+                    }
+                    return@launch
+                }
+
+                // Сохраняем офлайн-копии, если какие-то треки уже были скачаны ранее
+                val existingLocalByMeta = withContext(Dispatchers.IO) {
+                    val savedFromAccounts = streamingAccountRepo.loadSavedAccounts()
+                        .filter { it.providerId == "yandex" }
+                        .flatMap { it.tracks }
+                    (_uiState.value.songs + savedFromAccounts)
+                        .filter { !isOnlineStreamSong(it) }
+                        .associateBy { "${it.artist.lowercase()}|${it.title.lowercase()}" }
+                }
+
+                val streamSongs = tracks.map { yt ->
+                    val stableId = -Math.abs(("ym_pl_${details.owner}_${details.kind}_${yt.id}").hashCode().toLong()) - 140_000L
+                    val localMatch = existingLocalByMeta["${yt.artist.lowercase()}|${yt.title.lowercase()}"]
+                    Song(
+                        id = stableId,
+                        title = yt.title,
+                        artist = yt.artist,
+                        album = "$playlistTitle • ${yt.album}",
+                        durationMs = yt.durationMs,
+                        contentUri = localMatch?.contentUri ?: Uri.parse("yandex://track/${yt.id}"),
+                        coverUrl = yt.hdCoverUrl,
+                        genre = "Яндекс Музыка",
+                        year = yt.year ?: 2025,
+                        bitrate = if (localMatch != null) "320 kbps MP3" else "320 kbps Stream",
+                        folder = "YandexMusic",
+                        isBuiltIn = false,
+                        streamingProvider = "yandex"
+                    )
+                }
+
+                val tagged = withContext(Dispatchers.IO) {
+                    trackDatabase.applyRecordsToSongs(streamSongs)
+                }
+                val sorted = recomputeFilteredSongs(tagged, query = "", genre = "Все", tag = "")
+                val firstTrack = sorted.firstOrNull() ?: return@launch
+
+                _uiState.update { state ->
+                    state.copy(
+                        songs = tagged,
+                        filteredSongs = sorted,
+                        searchQuery = "",
+                        activeGenreFilter = "Все",
+                        activeTagFilter = "",
+                        selectedFolder = null,
+                        selectedPlaylistId = null,
+                        loadingYandexPlaylistKey = null,
+                        activeYandexPlaylistTitle = playlistTitle,
+                        activeYandexPlaylistKey = playlistKey,
+                        isYandexModalOpen = false,
+                        isFullPlayerOpen = true,
+                        yandexPlaylistDownloadStatus = "Играет онлайн: «$playlistTitle» (${sorted.size} треков)",
+                        statusToastMessage = "▶ Онлайн: «$playlistTitle» (${sorted.size} треков)"
+                    )
+                }
+                playSong(
+                    song = firstTrack,
+                    explicitQueue = sorted,
+                    queueTitle = "Яндекс: $playlistTitle"
+                )
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        loadingYandexPlaylistKey = null,
+                        yandexPlaylistDownloadStatus = "Ошибка загрузки плейлиста: ${e.message}",
+                        statusToastMessage = "Ошибка загрузки плейлиста"
+                    )
+                }
+            }
+        }
     }
 
     /**

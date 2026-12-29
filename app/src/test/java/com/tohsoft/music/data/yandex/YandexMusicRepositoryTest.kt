@@ -179,4 +179,19 @@ class YandexMusicRepositoryTest {
         assertEquals(listOf("Плейлист дня", "Премьера", "Дежавю", "Новый альбом", "В дорогу"), merged.map { it.title })
         assertTrue(merged[3].isAlbum)
     }
+
+    @Test
+    fun playlistSummary_toPlaylistRefAndUniqueKey_handleAllTypes() {
+        val album = YandexPlaylistSummary(owner = "album", kind = "9001", title = "Релиз", trackCount = 10, isAlbum = true)
+        assertEquals("album:9001", album.uniqueKey)
+        assertEquals(YandexPlaylistRef.Album("9001"), album.toPlaylistRef())
+
+        val uuidOnly = YandexPlaylistSummary(owner = "", kind = "0", title = "Публичный", trackCount = 5, playlistUuid = "lk.abc-123")
+        assertEquals("pl::0", uuidOnly.uniqueKey)
+        assertEquals(YandexPlaylistRef.Uuid("lk.abc-123"), uuidOnly.toPlaylistRef())
+
+        val ownerAndKind = YandexPlaylistSummary(owner = "yamusic-daily", kind = "11", title = "Плейлист дня", trackCount = 35)
+        assertEquals("pl:yamusic-daily:11", ownerAndKind.uniqueKey)
+        assertEquals(YandexPlaylistRef.OwnerAndKind("yamusic-daily", "11"), ownerAndKind.toPlaylistRef())
+    }
 }

@@ -72,6 +72,18 @@ data class YandexPlaylistSummary(
 ) {
     val hdCoverUrl: String?
         get() = coverUri?.replace("%%", "400x400")?.let { if (it.startsWith("http")) it else "https://$it" }
+
+    val uniqueKey: String
+        get() = if (isAlbum) "album:$kind" else "pl:${owner.lowercase()}:$kind"
+
+    fun toPlaylistRef(): YandexPlaylistRef {
+        val uuid = playlistUuid
+        return when {
+            isAlbum -> YandexPlaylistRef.Album(kind)
+            !uuid.isNullOrBlank() && owner.isBlank() -> YandexPlaylistRef.Uuid(uuid)
+            else -> YandexPlaylistRef.OwnerAndKind(owner, kind)
+        }
+    }
 }
 
 sealed class YandexPlaylistRef {
@@ -389,12 +401,7 @@ class YandexMusicRepository(
             val seen = LinkedHashSet<String>()
             val combined = mutableListOf<YandexPlaylistSummary>()
             fun addUnique(item: YandexPlaylistSummary) {
-                val key = if (item.isAlbum) {
-                    "album:${item.kind}"
-                } else {
-                    "pl:${item.owner.lowercase()}:${item.kind}"
-                }
-                if (seen.add(key)) {
+                if (seen.add(item.uniqueKey)) {
                     combined.add(item)
                 }
             }

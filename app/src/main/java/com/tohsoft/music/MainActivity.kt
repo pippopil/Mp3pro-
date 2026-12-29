@@ -347,6 +347,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     onCloseYandexModal = { viewModel.openYandexModal(false) },
                     onSyncYandex = { token, downloadOffline -> viewModel.syncYandexMusic(token, downloadOffline = downloadOffline) },
                     onLoadYandexPlaylists = { token -> viewModel.loadYandexUserPlaylists(token) },
+                    onPlayYandexPlaylistOnline = { summary, token -> viewModel.playYandexPlaylistOnline(summary, token) },
+                    onPlayYandexPlaylistOnlineByUrl = { url, token -> viewModel.playYandexPlaylistOnlineByUrl(url, token) },
                     onDownloadYandexPlaylist = { summary, token -> viewModel.downloadYandexPlaylist(summary, token) },
                     onDownloadYandexPlaylistByUrl = { url, token -> viewModel.downloadYandexPlaylistByUrl(url, token) },
                     onCancelYandexPlaylistDownload = { viewModel.cancelYandexPlaylistDownload() },

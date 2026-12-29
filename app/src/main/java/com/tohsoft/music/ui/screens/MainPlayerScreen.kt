@@ -163,6 +163,8 @@ fun MainPlayerScreen(
     onCloseYandexModal: () -> Unit = {},
     onSyncYandex: (String, Boolean) -> Unit,
     onLoadYandexPlaylists: (String) -> Unit = {},
+    onPlayYandexPlaylistOnline: (com.tohsoft.music.data.yandex.YandexPlaylistSummary, String) -> Unit = { _, _ -> },
+    onPlayYandexPlaylistOnlineByUrl: (String, String) -> Unit = { _, _ -> },
     onDownloadYandexPlaylist: (com.tohsoft.music.data.yandex.YandexPlaylistSummary, String) -> Unit = { _, _ -> },
     onDownloadYandexPlaylistByUrl: (String, String) -> Unit = { _, _ -> },
     onCancelYandexPlaylistDownload: () -> Unit = {},
@@ -318,6 +320,8 @@ fun MainPlayerScreen(
                             downloadingSongIds = uiState.downloadingSongIds,
                             downloadProgressBySongId = uiState.downloadProgressBySongId,
                             onDownloadYandexTrack = onDownloadYandexTrack,
+                            activeYandexPlaylistTitle = uiState.activeYandexPlaylistTitle,
+                            onReturnFromYandexPlaylist = { onSelectActiveAccount(uiState.activeAccountId) },
                             onShuffleAll = {
                                 onToggleShuffle()
                                 if (uiState.filteredSongs.isNotEmpty()) {
@@ -353,7 +357,14 @@ fun MainPlayerScreen(
                             onPlaySmartPlaylist = onPlaySmartPlaylist,
                             onDeletePlaylist = onDeletePlaylist,
                             onRemoveSongFromPlaylist = onRemoveSongFromPlaylist,
-                            onSongClick = onSongClick
+                            onSongClick = onSongClick,
+                            yandexPlaylists = uiState.yandexUserPlaylists,
+                            isLoadingYandexPlaylists = uiState.isLoadingYandexPlaylists,
+                            loadingYandexPlaylistKey = uiState.loadingYandexPlaylistKey,
+                            activeYandexPlaylistKey = uiState.activeYandexPlaylistKey,
+                            onLoadYandexPlaylists = { onLoadYandexPlaylists("") },
+                            onPlayYandexPlaylistOnline = { pl -> onPlayYandexPlaylistOnline(pl, "") },
+                            onOpenYandexModal = onOpenYandexModal
                         )
                     }
                     else -> {
@@ -562,9 +573,13 @@ fun MainPlayerScreen(
                 isDownloadingPlaylist = uiState.isDownloadingYandexPlaylist,
                 playlistDownloadProgress = uiState.yandexPlaylistDownloadProgress,
                 playlistDownloadStatus = uiState.yandexPlaylistDownloadStatus,
+                loadingPlaylistKey = uiState.loadingYandexPlaylistKey,
+                activePlaylistKey = uiState.activeYandexPlaylistKey,
                 onDismiss = onCloseYandexModal,
                 onSync = onSyncYandex,
                 onLoadPlaylists = onLoadYandexPlaylists,
+                onPlayPlaylistOnline = onPlayYandexPlaylistOnline,
+                onPlayPlaylistOnlineByUrl = onPlayYandexPlaylistOnlineByUrl,
                 onDownloadPlaylist = onDownloadYandexPlaylist,
                 onDownloadPlaylistByUrl = onDownloadYandexPlaylistByUrl,
                 onCancelPlaylistDownload = onCancelYandexPlaylistDownload
@@ -1178,6 +1193,8 @@ fun SongsTabContent(
     downloadingSongIds: Set<Long> = emptySet(),
     downloadProgressBySongId: Map<Long, Int> = emptyMap(),
     onDownloadYandexTrack: (Song) -> Unit = {},
+    activeYandexPlaylistTitle: String? = null,
+    onReturnFromYandexPlaylist: () -> Unit = {},
     onShuffleAll: () -> Unit
 ) {
     val genreChips = remember {
@@ -1333,6 +1350,57 @@ fun SongsTabContent(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     HeaderShuffleIcon(color = Color(0xFF06130E), size = 18.dp)
+                }
+            }
+        }
+
+        if (!activeYandexPlaylistTitle.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0x1FFFCC00),
+                border = BorderStroke(1.dp, ColorYandexGold.copy(alpha = 0.4f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(ColorYandexGold)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Онлайн: $activeYandexPlaylistTitle · ${songs.size}",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color(0x28FFFFFF),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onReturnFromYandexPlaylist)
+                    ) {
+                        Text(
+                            text = "К библиотеке",
+                            color = ColorYandexGold,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                        )
+                    }
                 }
             }
         }
@@ -4146,9 +4214,13 @@ fun YandexSyncModal(
     isDownloadingPlaylist: Boolean = false,
     playlistDownloadProgress: Int = 0,
     playlistDownloadStatus: String = "",
+    loadingPlaylistKey: String? = null,
+    activePlaylistKey: String? = null,
     onDismiss: () -> Unit,
     onSync: (String, Boolean) -> Unit,
     onLoadPlaylists: (String) -> Unit = {},
+    onPlayPlaylistOnline: (com.tohsoft.music.data.yandex.YandexPlaylistSummary, String) -> Unit = { _, _ -> },
+    onPlayPlaylistOnlineByUrl: (String, String) -> Unit = { _, _ -> },
     onDownloadPlaylist: (com.tohsoft.music.data.yandex.YandexPlaylistSummary, String) -> Unit = { _, _ -> },
     onDownloadPlaylistByUrl: (String, String) -> Unit = { _, _ -> },
     onCancelPlaylistDownload: () -> Unit = {}
@@ -4158,7 +4230,7 @@ fun YandexSyncModal(
     var downloadOffline by remember { mutableStateOf(false) }
     var showYandexWebView by remember { mutableStateOf(false) }
     var forceFreshLogin by remember { mutableStateOf(false) }
-    val busy = isSyncing || isDownloadingPlaylist
+    val busy = isSyncing || isDownloadingPlaylist || !loadingPlaylistKey.isNullOrBlank()
 
     if (showYandexWebView) {
         com.tohsoft.music.ui.components.YandexOAuthWebViewDialog(
@@ -4331,7 +4403,7 @@ fun YandexSyncModal(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        "📥 Плейлисты целиком (320 kbps)",
+                        "🟡 Плейлисты Яндекса · онлайн и MP3",
                         color = Color.White,
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp
@@ -4371,15 +4443,31 @@ fun YandexSyncModal(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Button(
+                        onClick = { onPlayPlaylistOnlineByUrl(playlistUrlInput, tokenInput) },
+                        enabled = !busy && playlistUrlInput.isNotBlank(),
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(containerColor = ColorYandexGold),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            if (!loadingPlaylistKey.isNullOrBlank()) "Загрузка..." else "▶ Слушать",
+                            color = Color.Black,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    OutlinedButton(
                         onClick = { onDownloadPlaylistByUrl(playlistUrlInput, tokenInput) },
                         enabled = !busy && playlistUrlInput.isNotBlank(),
                         modifier = Modifier.weight(1f),
-                        colors = ButtonDefaults.buttonColors(containerColor = ColorTurquoise),
-                        shape = RoundedCornerShape(10.dp)
+                        border = BorderStroke(1.dp, ColorTurquoise.copy(alpha = 0.65f)),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                     ) {
                         Text(
-                            if (isDownloadingPlaylist) "Скачивание..." else "⬇ Скачать по ссылке",
-                            color = Color.Black,
+                            if (isDownloadingPlaylist) "Скачивание..." else "⬇ Скачать",
+                            color = ColorTurquoise,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -4388,7 +4476,8 @@ fun YandexSyncModal(
                         OutlinedButton(
                             onClick = onCancelPlaylistDownload,
                             border = BorderStroke(1.dp, Color(0xFFF87171)),
-                            shape = RoundedCornerShape(10.dp)
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                         ) {
                             Text("Стоп", color = Color(0xFFF87171), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
@@ -4421,13 +4510,24 @@ fun YandexSyncModal(
                             modifier = Modifier.padding(top = 6.dp, bottom = 5.dp)
                         )
                         itemsInCat.forEach { pl ->
+                            val isPlLoading = loadingPlaylistKey == pl.uniqueKey
+                            val isPlActive = activePlaylistKey == pl.uniqueKey
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
-                                color = Color(0x16FFFFFF),
-                                border = BorderStroke(1.dp, if (cat == com.tohsoft.music.data.yandex.YandexPlaylistCategory.PERSONAL) accentColor.copy(alpha = 0.28f) else Color(0x22FFFFFF)),
+                                color = if (isPlActive) accentColor.copy(alpha = 0.18f) else Color(0x16FFFFFF),
+                                border = BorderStroke(
+                                    1.dp,
+                                    when {
+                                        isPlActive -> accentColor
+                                        cat == com.tohsoft.music.data.yandex.YandexPlaylistCategory.PERSONAL -> accentColor.copy(alpha = 0.28f)
+                                        else -> Color(0x22FFFFFF)
+                                    }
+                                ),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(bottom = 6.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable(enabled = !busy) { onPlayPlaylistOnline(pl, tokenInput) }
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -4438,14 +4538,18 @@ fun YandexSyncModal(
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = pl.title,
-                                            color = Color.White,
+                                            color = if (isPlActive) accentColor else Color.White,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         val metaLine = buildString {
-                                            if (pl.isAlbum) append("Релиз")
+                                            if (isPlActive) append("Играет онлайн")
+                                            if (pl.isAlbum) {
+                                                if (isNotEmpty()) append(" · ")
+                                                append("Релиз")
+                                            }
                                             if (pl.trackCount > 0) {
                                                 if (isNotEmpty()) append(" · ")
                                                 append("${pl.trackCount} треков")
@@ -4458,21 +4562,42 @@ fun YandexSyncModal(
                                         }.ifBlank { "Плейлист Яндекса" }
                                         Text(
                                             text = metaLine,
-                                            color = ColorTextMuted,
+                                            color = if (isPlActive) accentColor.copy(alpha = 0.85f) else ColorTextMuted,
                                             fontSize = 10.sp,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                    Spacer(Modifier.width(8.dp))
+                                    Spacer(Modifier.width(6.dp))
                                     Button(
-                                        onClick = { onDownloadPlaylist(pl, tokenInput) },
+                                        onClick = { onPlayPlaylistOnline(pl, tokenInput) },
                                         enabled = !busy,
                                         colors = ButtonDefaults.buttonColors(containerColor = accentColor),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        shape = RoundedCornerShape(8.dp)
+                                        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp),
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier.height(30.dp)
                                     ) {
-                                        Text("⬇ Всё", color = Color.Black, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        Text(
+                                            text = when {
+                                                isPlLoading -> "..."
+                                                isPlActive -> "▶ Играет"
+                                                else -> "▶ Онлайн"
+                                            },
+                                            color = Color.Black,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    Spacer(Modifier.width(5.dp))
+                                    OutlinedButton(
+                                        onClick = { onDownloadPlaylist(pl, tokenInput) },
+                                        enabled = !busy,
+                                        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier.height(30.dp).defaultMinSize(minWidth = 34.dp)
+                                    ) {
+                                        Text("⬇", color = accentColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
@@ -4493,8 +4618,10 @@ fun YandexSyncModal(
                 if (playlistDownloadStatus.isNotBlank()) {
                     Spacer(Modifier.height(6.dp))
                     val plStatusColor = when {
-                        isDownloadingPlaylist -> ColorTurquoise
-                        playlistDownloadStatus.startsWith("Успешно") || playlistDownloadStatus.startsWith("Найдено") -> ColorTurquoise
+                        isDownloadingPlaylist || !loadingPlaylistKey.isNullOrBlank() -> ColorTurquoise
+                        playlistDownloadStatus.startsWith("Успешно") ||
+                            playlistDownloadStatus.startsWith("Найдено") ||
+                            playlistDownloadStatus.startsWith("Играет") -> ColorTurquoise
                         else -> Color(0xFFF87171)
                     }
                     Text(
@@ -5896,7 +6023,14 @@ fun PlaylistsTabContent(
     onPlaySmartPlaylist: (String, String) -> Unit = { _, _ -> },
     onDeletePlaylist: (String) -> Unit,
     onRemoveSongFromPlaylist: (String, Long) -> Unit,
-    onSongClick: (Song) -> Unit
+    onSongClick: (Song) -> Unit,
+    yandexPlaylists: List<com.tohsoft.music.data.yandex.YandexPlaylistSummary> = emptyList(),
+    isLoadingYandexPlaylists: Boolean = false,
+    loadingYandexPlaylistKey: String? = null,
+    activeYandexPlaylistKey: String? = null,
+    onLoadYandexPlaylists: () -> Unit = {},
+    onPlayYandexPlaylistOnline: (com.tohsoft.music.data.yandex.YandexPlaylistSummary) -> Unit = {},
+    onOpenYandexModal: () -> Unit = {}
 ) {
     if (selectedPlaylistId != null) {
         val pl = playlists.find { it.id == selectedPlaylistId }
@@ -6152,6 +6286,178 @@ fun PlaylistsTabContent(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Плейлисты Яндекс Музыки — запуск любого плейлиста онлайн в 1 нажатие
+            item(key = "yandex_online_playlists_section") {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "🟡 ЯНДЕКС МУЗЫКА · ОНЛАЙН",
+                            color = ColorYandexGold,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = if (isLoadingYandexPlaylists) "Загрузка..." else "Обновить",
+                                color = ColorTurquoise,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable(enabled = !isLoadingYandexPlaylists) { onLoadYandexPlaylists() }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                            )
+                            Text(
+                                text = "Все →",
+                                color = ColorTextMuted,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { onOpenYandexModal() }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    if (yandexPlaylists.isNotEmpty()) {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            items(yandexPlaylists, key = { it.uniqueKey }) { pl ->
+                                val isLoading = loadingYandexPlaylistKey == pl.uniqueKey
+                                val isActive = activeYandexPlaylistKey == pl.uniqueKey
+                                val accent = when (pl.category) {
+                                    com.tohsoft.music.data.yandex.YandexPlaylistCategory.PERSONAL -> ColorYandexGold
+                                    com.tohsoft.music.data.yandex.YandexPlaylistCategory.NEW_RELEASES -> ColorTurquoise
+                                    com.tohsoft.music.data.yandex.YandexPlaylistCategory.USER -> Color(0xFF7DD3FC)
+                                }
+                                Surface(
+                                    color = if (isActive) accent.copy(alpha = 0.16f) else Color(0xFF101C3B),
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isActive) accent else accent.copy(alpha = 0.32f)
+                                    ),
+                                    modifier = Modifier
+                                        .width(176.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable(enabled = loadingYandexPlaylistKey == null) {
+                                            onPlayYandexPlaylistOnline(pl)
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(9.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(44.dp)
+                                                .clip(RoundedCornerShape(9.dp))
+                                                .background(
+                                                    Brush.linearGradient(
+                                                        listOf(accent.copy(alpha = 0.45f), Color(0xFF1E293B))
+                                                    )
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            val coverUrl = pl.hdCoverUrl
+                                            if (!coverUrl.isNullOrBlank()) {
+                                                AsyncImage(
+                                                    model = coverUrl,
+                                                    contentDescription = pl.title,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                    contentScale = ContentScale.Crop
+                                                )
+                                            }
+                                            if (isLoading || isActive) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .background(Color(0x88000000)),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    PlayerPlayIcon(color = accent, size = 16.dp)
+                                                }
+                                            } else if (coverUrl.isNullOrBlank()) {
+                                                PlayerPlayIcon(color = Color.White, size = 16.dp)
+                                            }
+                                        }
+                                        Spacer(Modifier.width(9.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = pl.title,
+                                                color = if (isActive) accent else Color.White,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 12.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            val subText = when {
+                                                isLoading -> "Загрузка..."
+                                                isActive -> "▶ Играет онлайн"
+                                                pl.trackCount > 0 -> "${pl.category.label} · ${pl.trackCount}"
+                                                else -> pl.category.label
+                                            }
+                                            Text(
+                                                text = subText,
+                                                color = if (isActive || isLoading) accent else ColorTextMuted,
+                                                fontSize = 10.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Surface(
+                            color = Color(0xFF101C3B),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, ColorYandexGold.copy(alpha = 0.25f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onOpenYandexModal() }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (isLoadingYandexPlaylists) {
+                                        "Загружаем плейлисты Яндекс Музыки..."
+                                    } else {
+                                        "Нажмите, чтобы загрузить «Плейлист дня», «Премьеру», «Дежавю» и слушать онлайн"
+                                    },
+                                    color = ColorTextMuted,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "Открыть",
+                                    color = ColorYandexGold,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
                     }
