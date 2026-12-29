@@ -53,12 +53,22 @@ data class YandexAccountInfo(
     val effectiveToken: String
 )
 
+enum class YandexPlaylistCategory(val label: String) {
+    PERSONAL("Для вас"),
+    NEW_RELEASES("Новые релизы"),
+    USER("Мои плейлисты")
+}
+
 data class YandexPlaylistSummary(
     val owner: String,
     val kind: String,
     val title: String,
     val trackCount: Int,
-    val coverUri: String? = null
+    val coverUri: String? = null,
+    val category: YandexPlaylistCategory = YandexPlaylistCategory.USER,
+    val description: String? = null,
+    val isAlbum: Boolean = false,
+    val playlistUuid: String? = null
 ) {
     val hdCoverUrl: String?
         get() = coverUri?.replace("%%", "400x400")?.let { if (it.startsWith("http")) it else "https://$it" }
@@ -67,6 +77,7 @@ data class YandexPlaylistSummary(
 sealed class YandexPlaylistRef {
     data class OwnerAndKind(val owner: String, val kind: String) : YandexPlaylistRef()
     data class Uuid(val uuid: String) : YandexPlaylistRef()
+    data class Album(val albumId: String) : YandexPlaylistRef()
 }
 
 data class YandexPlaylistDetails(
@@ -194,6 +205,205 @@ class YandexMusicRepository(
                 .trim('.', ' ')
                 .take(60)
             return cleaned.ifBlank { "Плейлист" }
+        }
+
+        private fun extractCoverUri(obj: JSONObject?): String? {
+            if (obj == null) return null
+            val og = obj.optString("ogImage", "").takeIf { it.isNotBlank() && it != "null" }
+            if (og != null) return og
+            val coverObj = obj.optJSONObject("cover")
+            val direct = coverObj?.optString("uri", "")?.takeIf { it.isNotBlank() && it != "null" }
+            if (direct != null) return direct
+            val itemsUri = coverObj?.optJSONArray("itemsUri")
+            if (itemsUri != null && itemsUri.length() > 0) {
+                return itemsUri.optString(0, "").takeIf { it.isNotBlank() && it != "null" }
+            }
+            return obj.optString("coverUri", "").takeIf { it.isNotBlank() && it != "null" }
+        }
+
+        private fun defaultTitleForGeneratedType(type: String): String = when (type) {
+            "playlistOfTheDay" -> "Плейлист дня"
+            "neverHeard" -> "Дежавю"
+            "recentTracks" -> "Премьера"
+            "origin", "missedLikes" -> "Тайник"
+            "kinopoisk" -> "Кинопоиск"
+            else -> ""
+        }
+
+        private fun parsePlaylistSummaryObj(
+            obj: JSONObject?,
+            fallbackOwner: String,
+            category: YandexPlaylistCategory,
+            generatedType: String = ""
+        ): YandexPlaylistSummary? {
+            if (obj == null) return null
+            val kindStr = obj.optString("kind", "").trim().takeIf { it.isNotBlank() && it != "null" }
+                ?: obj.optInt("kind", -1).takeIf { it > 0 }?.toString()
+                ?: return null
+            val title = obj.optString("title", "").trim()
+                .ifBlank { defaultTitleForGeneratedType(generatedType) }
+            if (title.isBlank()) return null
+
+            val embeddedCount = obj.optJSONArray("tracks")?.length() ?: 0
+            val count = obj.optInt("trackCount", 0).takeIf { it > 0 } ?: embeddedCount
+            if (count <= 0 && generatedType.isBlank() && category == YandexPlaylistCategory.USER) return null
+
+            val ownerObj = obj.optJSONObject("owner")
+            val owner = ownerObj?.optString("login", "")?.takeIf { it.isNotBlank() && it != "null" }
+                ?: ownerObj?.optLong("uid", 0L)?.takeIf { it > 0L }?.toString()
+                ?: obj.optLong("uid", 0L).takeIf { it > 0L }?.toString()
+                ?: fallbackOwner
+            if (owner.isBlank()) return null
+
+            val desc = obj.optString("description", "").trim().takeIf { it.isNotBlank() && it != "null" }
+            val uuid = obj.optString("playlistUuid", "").trim().takeIf { it.isNotBlank() && it != "null" }
+            return YandexPlaylistSummary(
+                owner = owner,
+                kind = kindStr,
+                title = title,
+                trackCount = count,
+                coverUri = extractCoverUri(obj),
+                category = category,
+                description = desc,
+                isAlbum = false,
+                playlistUuid = uuid
+            )
+        }
+
+        internal fun parseUserPlaylistsJson(bodyStr: String, resolvedUid: String): List<YandexPlaylistSummary> {
+            val arr = JSONObject(bodyStr).optJSONArray("result") ?: return emptyList()
+            val list = mutableListOf<YandexPlaylistSummary>()
+            for (i in 0 until arr.length()) {
+                parsePlaylistSummaryObj(arr.optJSONObject(i), resolvedUid, YandexPlaylistCategory.USER)
+                    ?.let { list.add(it) }
+            }
+            return list
+        }
+
+        internal fun parseFeedPlaylistsJson(bodyStr: String, resolvedUid: String): List<YandexPlaylistSummary> {
+            val resultObj = JSONObject(bodyStr).optJSONObject("result") ?: return emptyList()
+            val generatedArr = resultObj.optJSONArray("generatedPlaylists") ?: return emptyList()
+            val list = mutableListOf<YandexPlaylistSummary>()
+            for (i in 0 until generatedArr.length()) {
+                val item = generatedArr.optJSONObject(i) ?: continue
+                val type = item.optString("type", "").trim()
+                val dataObj = item.optJSONObject("data") ?: continue
+                parsePlaylistSummaryObj(
+                    obj = dataObj,
+                    fallbackOwner = resolvedUid,
+                    category = YandexPlaylistCategory.PERSONAL,
+                    generatedType = type
+                )?.let { list.add(it) }
+            }
+            return list
+        }
+
+        internal fun parseLandingPlaylistsJson(
+            bodyStr: String,
+            resolvedUid: String,
+            maxNewReleaseAlbums: Int = 6
+        ): List<YandexPlaylistSummary> {
+            val resultObj = JSONObject(bodyStr).optJSONObject("result") ?: return emptyList()
+            val blocksArr = resultObj.optJSONArray("blocks") ?: return emptyList()
+            val list = mutableListOf<YandexPlaylistSummary>()
+            var albumsAdded = 0
+            for (b in 0 until blocksArr.length()) {
+                val block = blocksArr.optJSONObject(b) ?: continue
+                val blockType = block.optString("type", "").trim()
+                val entities = block.optJSONArray("entities") ?: continue
+                when (blockType) {
+                    "personalplaylists" -> {
+                        for (i in 0 until entities.length()) {
+                            val outerData = entities.optJSONObject(i)?.optJSONObject("data") ?: continue
+                            val plObj = outerData.optJSONObject("data") ?: outerData
+                            val genType = outerData.optString("type", "").trim()
+                            parsePlaylistSummaryObj(
+                                obj = plObj,
+                                fallbackOwner = resolvedUid,
+                                category = YandexPlaylistCategory.PERSONAL,
+                                generatedType = genType
+                            )?.let { list.add(it) }
+                        }
+                    }
+                    "new-playlists" -> {
+                        for (i in 0 until entities.length()) {
+                            val plObj = entities.optJSONObject(i)?.optJSONObject("data") ?: continue
+                            parsePlaylistSummaryObj(
+                                obj = plObj,
+                                fallbackOwner = resolvedUid,
+                                category = YandexPlaylistCategory.NEW_RELEASES
+                            )?.let { list.add(it) }
+                        }
+                    }
+                    "new-releases" -> {
+                        for (i in 0 until entities.length()) {
+                            if (albumsAdded >= maxNewReleaseAlbums) break
+                            val albObj = entities.optJSONObject(i)?.optJSONObject("data") ?: continue
+                            val albumId = albObj.optLong("id", -1L)
+                            val title = albObj.optString("title", "").trim()
+                            if (albumId <= 0L || title.isBlank()) continue
+                            val artistsArr = albObj.optJSONArray("artists")
+                            val artistName = buildString {
+                                if (artistsArr != null) {
+                                    for (a in 0 until artistsArr.length()) {
+                                        val name = artistsArr.optJSONObject(a)?.optString("name", "").orEmpty().trim()
+                                        if (name.isNotBlank()) {
+                                            if (isNotEmpty()) append(", ")
+                                            append(name)
+                                        }
+                                    }
+                                }
+                            }.ifBlank { null }
+                            val trackCount = albObj.optInt("trackCount", 0)
+                            list.add(
+                                YandexPlaylistSummary(
+                                    owner = "album",
+                                    kind = albumId.toString(),
+                                    title = title,
+                                    trackCount = trackCount,
+                                    coverUri = extractCoverUri(albObj),
+                                    category = YandexPlaylistCategory.NEW_RELEASES,
+                                    description = artistName,
+                                    isAlbum = true
+                                )
+                            )
+                            albumsAdded++
+                        }
+                    }
+                }
+            }
+            return list
+        }
+
+        internal fun mergeAccountPlaylists(
+            personal: List<YandexPlaylistSummary>,
+            landing: List<YandexPlaylistSummary>,
+            user: List<YandexPlaylistSummary>
+        ): List<YandexPlaylistSummary> {
+            val priorityRank = mapOf(
+                "плейлист дня" to 0,
+                "премьера" to 1,
+                "дежавю" to 2,
+                "тайник" to 3
+            )
+            val seen = LinkedHashSet<String>()
+            val combined = mutableListOf<YandexPlaylistSummary>()
+            fun addUnique(item: YandexPlaylistSummary) {
+                val key = if (item.isAlbum) {
+                    "album:${item.kind}"
+                } else {
+                    "pl:${item.owner.lowercase()}:${item.kind}"
+                }
+                if (seen.add(key)) {
+                    combined.add(item)
+                }
+            }
+            val orderedPersonal = (personal + landing.filter { it.category == YandexPlaylistCategory.PERSONAL })
+                .sortedBy { priorityRank[it.title.lowercase()] ?: 100 }
+            orderedPersonal.forEach(::addUnique)
+            landing.filter { it.category == YandexPlaylistCategory.NEW_RELEASES }.forEach(::addUnique)
+            user.forEach(::addUnique)
+            return combined
         }
     }
 
@@ -528,32 +738,7 @@ class YandexMusicRepository(
                     return@withContext Result.failure(Exception("Плейлисты HTTP ${resp.code}"))
                 }
                 val bodyStr = resp.body?.string().orEmpty()
-                val arr = JSONObject(bodyStr).optJSONArray("result")
-                    ?: return@withContext Result.success(emptyList())
-                val list = mutableListOf<YandexPlaylistSummary>()
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    val kindNum = obj.optInt("kind", -1)
-                    val title = obj.optString("title", "").trim()
-                    val count = obj.optInt("trackCount", 0)
-                    if (kindNum <= 0 || title.isBlank() || count <= 0) continue
-                    val ownerObj = obj.optJSONObject("owner")
-                    val owner = ownerObj?.optString("login", "")?.takeIf { it.isNotBlank() }
-                        ?: ownerObj?.optLong("uid", 0L)?.takeIf { it > 0L }?.toString()
-                        ?: resolvedUid
-                    val coverUri = obj.optString("ogImage", "").takeIf { it.isNotBlank() && it != "null" }
-                        ?: obj.optJSONObject("cover")?.optString("uri", "")?.takeIf { it.isNotBlank() && it != "null" }
-                    list.add(
-                        YandexPlaylistSummary(
-                            owner = owner,
-                            kind = kindNum.toString(),
-                            title = title,
-                            trackCount = count,
-                            coverUri = coverUri
-                        )
-                    )
-                }
-                Result.success(list)
+                Result.success(parseUserPlaylistsJson(bodyStr, resolvedUid))
             }
         } catch (e: Exception) {
             Result.failure(e)
@@ -561,8 +746,86 @@ class YandexMusicRepository(
     }
 
     /**
-     * Загрузить метаданные и полный список треков произвольного плейлиста Яндекс Музыки
-     * (по owner + kind или по публичному UUID-идентификатору из ссылки).
+     * Загрузить персональные авто-плейлисты («Плейлист дня», «Премьера», «Дежавю», «Тайник»),
+     * «Новые релизы» / редакционные подборки и личные плейлисты аккаунта Яндекс Музыки.
+     * Каждый источник запрашивается независимо — ошибка одного не скрывает остальные.
+     */
+    suspend fun getAllAvailablePlaylists(token: String, userId: String = ""): Result<List<YandexPlaylistSummary>> = withContext(Dispatchers.IO) {
+        try {
+            val clean = sanitizeToken(token)
+            if (clean.isBlank()) return@withContext Result.failure(Exception("Пустой OAuth-токен"))
+            val resolvedUid = if (userId.isBlank() || userId == "me") {
+                fetchAccountUidResult(clean).getOrElse { return@withContext Result.failure(it) }
+            } else {
+                userId
+            }
+
+            var anySuccess = false
+            var lastError: Throwable? = null
+
+            val feedList = try {
+                val req = authedRequestBuilder("$BASE_API_URL/feed", clean).build()
+                executeWithRetry(req).use { resp ->
+                    if (resp.isSuccessful) {
+                        anySuccess = true
+                        parseFeedPlaylistsJson(resp.body?.string().orEmpty(), resolvedUid)
+                    } else {
+                        lastError = Exception("Feed HTTP ${resp.code}")
+                        emptyList()
+                    }
+                }
+            } catch (e: Exception) {
+                lastError = e
+                emptyList()
+            }
+
+            val landingList = try {
+                val req = authedRequestBuilder(
+                    "$BASE_API_URL/landing3?blocks=personalplaylists,new-playlists,new-releases",
+                    clean
+                ).build()
+                executeWithRetry(req).use { resp ->
+                    if (resp.isSuccessful) {
+                        anySuccess = true
+                        parseLandingPlaylistsJson(resp.body?.string().orEmpty(), resolvedUid)
+                    } else {
+                        lastError = Exception("Landing HTTP ${resp.code}")
+                        emptyList()
+                    }
+                }
+            } catch (e: Exception) {
+                lastError = e
+                emptyList()
+            }
+
+            val userList = try {
+                val req = authedRequestBuilder("$BASE_API_URL/users/$resolvedUid/playlists/list", clean).build()
+                executeWithRetry(req).use { resp ->
+                    if (resp.isSuccessful) {
+                        anySuccess = true
+                        parseUserPlaylistsJson(resp.body?.string().orEmpty(), resolvedUid)
+                    } else {
+                        lastError = Exception("Плейлисты HTTP ${resp.code}")
+                        emptyList()
+                    }
+                }
+            } catch (e: Exception) {
+                lastError = e
+                emptyList()
+            }
+
+            if (!anySuccess) {
+                return@withContext Result.failure(lastError ?: Exception("Не удалось загрузить плейлисты"))
+            }
+            Result.success(mergeAccountPlaylists(feedList, landingList, userList))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Загрузить метаданные и полный список треков произвольного плейлиста или альбома Яндекс Музыки
+     * (по owner + kind, по публичному UUID-идентификатору из ссылки или по ID альбома из «Новых релизов»).
      */
     suspend fun fetchPlaylistDetails(token: String, ref: YandexPlaylistRef): Result<YandexPlaylistDetails> = withContext(Dispatchers.IO) {
         try {
@@ -570,6 +833,7 @@ class YandexMusicRepository(
             val url = when (ref) {
                 is YandexPlaylistRef.OwnerAndKind -> "$BASE_API_URL/users/${Uri.encode(ref.owner)}/playlists/${Uri.encode(ref.kind)}"
                 is YandexPlaylistRef.Uuid -> "$BASE_API_URL/playlist/${Uri.encode(ref.uuid)}"
+                is YandexPlaylistRef.Album -> "$BASE_API_URL/albums/${Uri.encode(ref.albumId)}/with-tracks"
             }
             val builder = if (clean.isNotBlank()) {
                 authedRequestBuilder(url, clean)
@@ -590,6 +854,26 @@ class YandexMusicRepository(
                 val resultObj = JSONObject(bodyStr).optJSONObject("result")
                     ?: return@withContext Result.failure(Exception("Плейлист не найден в ответе API"))
 
+                if (ref is YandexPlaylistRef.Album) {
+                    val albumTitle = resultObj.optString("title", "").trim().ifBlank { "Новый релиз" }
+                    val volumesArr = resultObj.optJSONArray("volumes") ?: JSONArray()
+                    val albumTracks = mutableListOf<YandexTrack>()
+                    for (v in 0 until volumesArr.length()) {
+                        val disc = volumesArr.optJSONArray(v) ?: continue
+                        for (t in 0 until disc.length()) {
+                            parseTrackJson(disc.optJSONObject(t) ?: continue)?.let { albumTracks.add(it) }
+                        }
+                    }
+                    return@withContext Result.success(
+                        YandexPlaylistDetails(
+                            title = albumTitle,
+                            owner = "album",
+                            kind = ref.albumId,
+                            tracks = albumTracks.distinctBy { it.id }
+                        )
+                    )
+                }
+
                 val title = resultObj.optString("title", "").trim().ifBlank { "Плейлист Яндекс" }
                 val ownerObj = resultObj.optJSONObject("owner")
                 val owner = ownerObj?.optString("login", "")?.takeIf { it.isNotBlank() }
@@ -597,11 +881,13 @@ class YandexMusicRepository(
                     ?: when (ref) {
                         is YandexPlaylistRef.OwnerAndKind -> ref.owner
                         is YandexPlaylistRef.Uuid -> "public"
+                        is YandexPlaylistRef.Album -> "album"
                     }
                 val kind = resultObj.optInt("kind", -1).takeIf { it > 0 }?.toString()
                     ?: when (ref) {
                         is YandexPlaylistRef.OwnerAndKind -> ref.kind
                         is YandexPlaylistRef.Uuid -> ref.uuid
+                        is YandexPlaylistRef.Album -> ref.albumId
                     }
 
                 val tracksArr = resultObj.optJSONArray("tracks") ?: JSONArray()

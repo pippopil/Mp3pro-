@@ -159,4 +159,24 @@ class YandexMusicRepositoryTest {
             oneAndHalf == "1.5 ГБ" || oneAndHalf == "1,5 ГБ"
         )
     }
+
+    @Test
+    fun mergeAccountPlaylists_deduplicatesAndOrdersCategories() {
+        val personal = listOf(
+            YandexPlaylistSummary(owner = "yamusic-dejavu", kind = "22", title = "Дежавю", trackCount = 30, category = YandexPlaylistCategory.PERSONAL),
+            YandexPlaylistSummary(owner = "yamusic-daily", kind = "11", title = "Плейлист дня", trackCount = 35, category = YandexPlaylistCategory.PERSONAL)
+        )
+        val landing = listOf(
+            YandexPlaylistSummary(owner = "yamusic-daily", kind = "11", title = "Плейлист дня", trackCount = 35, category = YandexPlaylistCategory.PERSONAL),
+            YandexPlaylistSummary(owner = "yamusic-premiere", kind = "33", title = "Премьера", trackCount = 25, category = YandexPlaylistCategory.PERSONAL),
+            YandexPlaylistSummary(owner = "album", kind = "9001", title = "Новый альбом", trackCount = 12, category = YandexPlaylistCategory.NEW_RELEASES, isAlbum = true)
+        )
+        val user = listOf(
+            YandexPlaylistSummary(owner = "me", kind = "1001", title = "В дорогу", trackCount = 48, category = YandexPlaylistCategory.USER)
+        )
+
+        val merged = YandexMusicRepository.mergeAccountPlaylists(personal, landing, user)
+        assertEquals(listOf("Плейлист дня", "Премьера", "Дежавю", "Новый альбом", "В дорогу"), merged.map { it.title })
+        assertTrue(merged[3].isAlbum)
+    }
 }

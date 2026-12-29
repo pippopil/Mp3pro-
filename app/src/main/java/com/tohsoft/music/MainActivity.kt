@@ -353,12 +353,6 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     onSearchCover = { viewModel.searchCoverForCurrentSong() },
                     onSelectGenreFilter = { genre -> viewModel.setGenreFilter(genre) },
                     onSortChange = { mode -> viewModel.setSortMode(mode) },
-                    onOpenOnlineSearch = { viewModel.openOnlineSearch(true) },
-                    onCloseOnlineSearch = { viewModel.openOnlineSearch(false) },
-                    onSearchOnline = { query -> viewModel.searchOnlineTracks(query) },
-                    onDownloadOnlineTrack = { title, artist, genre, url, cover ->
-                        viewModel.downloadOnlineSong(title, artist, genre, url, cover)
-                    },
                     onRescanStorage = { viewModel.rescanStorage() },
                     onOpenStorageScanner = { viewModel.openStorageScanner(true) },
                     onCloseStorageScanner = { viewModel.openStorageScanner(false) },

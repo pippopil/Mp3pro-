@@ -51,7 +51,6 @@ import com.tohsoft.music.service.MediaSessionContract
 import com.tohsoft.music.ui.components.CoverStyle
 import com.tohsoft.music.util.CrashLogger
 import java.io.File
-import java.io.FileOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -62,7 +61,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.Request
 
 enum class TrackSortMode(val label: String) {
     TITLE_ASC("По названию (А-Я)"),
@@ -174,13 +172,6 @@ data class PlayerUiState(
     val activeTagFilter: String = "",
     val availableTags: List<String> = emptyList(),
     val sortMode: TrackSortMode = TrackSortMode.TITLE_ASC,
-    val isOnlineSearchOpen: Boolean = false,
-    val onlineSearchQuery: String = "",
-    val isSearchingOnline: Boolean = false,
-    val onlineSearchResults: List<CoverArtRepository.OnlineMusicTrack> = emptyList(),
-    val onlineSearchError: String? = null,
-    val onlineDownloadProgress: Int = 0,
-    val onlineDownloadMessage: String = "",
     // StorageScanner UI Bridge & Permission State
     val isStorageScannerOpen: Boolean = false,
     val storageHasAudioPermission: Boolean = false,
@@ -2931,7 +2922,6 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             st.isLanguageDialogOpen -> { openLanguageDialog(false); true }
             st.isSmartShareDialogOpen -> { openSmartShareDialog(false); true }
             st.isYandexModalOpen -> { openYandexModal(false); true }
-            st.isOnlineSearchOpen -> { openOnlineSearch(false); true }
             st.isStorageScannerOpen -> { openStorageScanner(false); true }
             st.isAccountsModalOpen -> { openAccountsModal(false); true }
             st.isBluetoothDialogOpen -> { openBluetoothDialog(false); true }
@@ -3789,45 +3779,11 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun openOnlineSearch(isOpen: Boolean) {
-        _uiState.update { it.copy(isOnlineSearchOpen = isOpen) }
-    }
-
     fun setSortMode(mode: TrackSortMode) {
         _uiState.update { state ->
             val sortedSongs = sortTrackList(state.songs, mode)
             val sortedFiltered = recomputeFilteredSongs(sortedSongs, sortMode = mode)
             state.copy(sortMode = mode, songs = sortedSongs, filteredSongs = sortedFiltered)
-        }
-    }
-
-    fun searchOnlineTracks(query: String) {
-        _uiState.update { it.copy(onlineSearchQuery = query) }
-        val trimmed = query.trim()
-        if (trimmed.isBlank()) {
-            _uiState.update { it.copy(onlineSearchResults = emptyList(), isSearchingOnline = false, onlineSearchError = null) }
-            return
-        }
-        viewModelScope.launch {
-            _uiState.update { it.copy(isSearchingOnline = true, onlineSearchError = null) }
-            try {
-                val results = coverArtRepository.searchOnlineMusic(trimmed)
-                val notFoundMsg = "По запросу " + trimmed + " ничего не найдено. Попробуйте другой запрос."
-                _uiState.update {
-                    it.copy(
-                        isSearchingOnline = false,
-                        onlineSearchResults = results,
-                        onlineSearchError = if (results.isEmpty()) notFoundMsg else null
-                    )
-                }
-            } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(
-                        isSearchingOnline = false,
-                        onlineSearchError = "Ошибка поиска: " + (e.localizedMessage ?: "не удалось связаться с сервером")
-                    )
-                }
-            }
         }
     }
 
@@ -3970,268 +3926,6 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             }
         } else {
             _uiState.update { it.copy(statusToastMessage = "Плейлист «" + pl.name + "» пуст. Добавьте треки кнопкой «+»") }
-        }
-    }
-
-    // --------------------------------------------------------------------------------------------
-    // СКАЧИВАНИЕ ОНЛАЙН-ТРЕКОВ (ТОЛЬКО РЕАЛЬНЫЙ АУДИОПОТОК, БЕЗ ФЕЙКОВЫХ ЗАГЛУШЕК)
-    // --------------------------------------------------------------------------------------------
-    fun downloadOnlineSong(title: String, artist: String, genre: String, audioUrl: String, coverUrl: String) {
-        viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    onlineDownloadProgress = 15,
-                    onlineDownloadMessage = "Подключение к источнику: $title..."
-                )
-            }
-
-            val context = getApplication<Application>()
-            data class DownloadedResult(
-                val finalUri: Uri,
-                val dataPath: String,
-                val durationMs: Long,
-                val songId: Long
-            )
-
-            val dlResult = withContext(Dispatchers.IO) {
-                val cacheDir = File(context.cacheDir, "dl_tmp").apply { mkdirs() }
-                val safeName = (artist + "_" + title).replace(Regex("[^a-zA-Z0-9а-яА-ЯёЁ_ -]"), "_").take(45)
-
-                val candidateUrls = mutableListOf<String>()
-                if (audioUrl.isNotBlank() && audioUrl.startsWith("http")) {
-                    candidateUrls.add(audioUrl)
-                }
-
-                val downloadClient = coverArtRepository.httpClient.newBuilder()
-                    .followRedirects(true)
-                    .followSslRedirects(true)
-                    .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
-                    .readTimeout(45, java.util.concurrent.TimeUnit.SECONDS)
-                    .build()
-
-                var tempFile: File? = null
-                var detectedExt = "mp3"
-                var detectedMime = "audio/mpeg"
-
-                for (url in candidateUrls) {
-                    try {
-                        val req = Request.Builder()
-                            .url(url)
-                            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36")
-                            .header("Accept", "*/*")
-                            .build()
-
-                        downloadClient.newCall(req).execute().use { response ->
-                            val ct = response.header("Content-Type")?.lowercase() ?: ""
-                            if (response.isSuccessful && response.body != null && !ct.contains("text/html") && !ct.contains("application/json")) {
-                                detectedExt = when {
-                                    ct.contains("mp4") || ct.contains("m4a") || url.contains(".m4a", true) -> "m4a"
-                                    ct.contains("ogg") || url.contains(".ogg", true) -> "ogg"
-                                    ct.contains("wav") || url.contains(".wav", true) -> "wav"
-                                    else -> "mp3"
-                                }
-                                detectedMime = when (detectedExt) {
-                                    "m4a" -> "audio/mp4"
-                                    "ogg" -> "audio/ogg"
-                                    "wav" -> "audio/wav"
-                                    else -> "audio/mpeg"
-                                }
-
-                                val tmpCandidate = File(cacheDir, "$safeName.$detectedExt")
-                                val body = response.body!!
-                                val contentLength = body.contentLength()
-                                var totalRead = 0L
-                                body.byteStream().use { input ->
-                                    FileOutputStream(tmpCandidate).use { output ->
-                                        val buffer = ByteArray(32 * 1024)
-                                        var read: Int
-                                        while (input.read(buffer).also { read = it } != -1) {
-                                            output.write(buffer, 0, read)
-                                            totalRead += read
-                                            if (contentLength > 0) {
-                                                val progress = ((totalRead * 70) / contentLength).toInt() + 20
-                                                _uiState.update { it.copy(onlineDownloadProgress = progress.coerceAtMost(90), onlineDownloadMessage = "Скачивание: ${progress.coerceAtMost(90)}%") }
-                                            }
-                                        }
-                                        output.flush()
-                                    }
-                                }
-                                if (tmpCandidate.exists() && tmpCandidate.length() > 16384L) {
-                                    tempFile = tmpCandidate
-                                } else {
-                                    tmpCandidate.delete()
-                                }
-                            }
-                        }
-                        if (tempFile != null) break
-                    } catch (_: Exception) {
-                        // Попробовать следующий источник
-                    }
-                }
-
-                // Если внешний источник недоступен — честно сообщаем об ошибке вместо записи синтезированной заглушки
-                val validTmp = tempFile
-                if (validTmp == null || !validTmp.exists()) {
-                    return@withContext null
-                }
-
-                // Измеряем реальную длительность декодированного аудиофайла
-                var measuredDurationMs = 180000L
-                val retriever = android.media.MediaMetadataRetriever()
-                try {
-                    retriever.setDataSource(validTmp.absolutePath)
-                    val dur = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
-                    if (dur != null && dur >= 1000L) {
-                        measuredDurationMs = dur
-                    }
-                } catch (_: Exception) {
-                } finally {
-                    try { retriever.release() } catch (_: Exception) {}
-                }
-
-                val displayFileName = "${safeName}_${System.currentTimeMillis() % 10000}.$detectedExt"
-                var persistedUri: Uri? = null
-                var persistedPath = ""
-
-                // 1. Сохраняем в публичный MediaStore (Music/Downloaded) с гарантированной очисткой IS_PENDING при ошибке
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                    var inserted: Uri? = null
-                    try {
-                        val values = android.content.ContentValues().apply {
-                            put(android.provider.MediaStore.Audio.Media.DISPLAY_NAME, displayFileName)
-                            put(android.provider.MediaStore.Audio.Media.TITLE, title)
-                            put(android.provider.MediaStore.Audio.Media.ARTIST, artist)
-                            put(android.provider.MediaStore.Audio.Media.ALBUM, "Онлайн Загрузки")
-                            put(android.provider.MediaStore.Audio.Media.MIME_TYPE, detectedMime)
-                            put(android.provider.MediaStore.Audio.Media.DURATION, measuredDurationMs)
-                            put(android.provider.MediaStore.Audio.Media.IS_MUSIC, 1)
-                            put(android.provider.MediaStore.Audio.Media.RELATIVE_PATH, Environment.DIRECTORY_MUSIC + "/Downloaded")
-                            put(android.provider.MediaStore.Audio.Media.IS_PENDING, 1)
-                        }
-                        inserted = context.contentResolver.insert(
-                            android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                            values
-                        )
-                        if (inserted != null) {
-                            val outStream = context.contentResolver.openOutputStream(inserted)
-                                ?: throw java.io.IOException("Не удалось открыть поток MediaStore")
-                            outStream.use { out ->
-                                validTmp.inputStream().use { input -> input.copyTo(out) }
-                            }
-                            val doneValues = android.content.ContentValues().apply {
-                                put(android.provider.MediaStore.Audio.Media.IS_PENDING, 0)
-                            }
-                            context.contentResolver.update(inserted, doneValues, null, null)
-                            persistedUri = inserted
-                            persistedPath = File(
-                                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
-                                "Downloaded/$displayFileName"
-                            ).absolutePath
-                        }
-                    } catch (_: Exception) {
-                        if (inserted != null) {
-                            try { context.contentResolver.delete(inserted, null, null) } catch (_: Exception) {}
-                        }
-                        persistedUri = null
-                    }
-                }
-
-                // 2. Fallback: прямая запись в публичную папку Music/Downloaded или приватную папку приложения
-                if (persistedUri == null) {
-                    val publicDownloadedDir = File(
-                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
-                        "Downloaded"
-                    )
-                    val targetDir = if (publicDownloadedDir.exists() || publicDownloadedDir.mkdirs()) {
-                        publicDownloadedDir
-                    } else {
-                        context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)?.apply { mkdirs() }
-                            ?: File(context.filesDir, "Music").apply { mkdirs() }
-                    }
-                    val destFile = File(targetDir, displayFileName)
-                    validTmp.copyTo(destFile, overwrite = true)
-                    persistedUri = Uri.fromFile(destFile)
-                    persistedPath = destFile.absolutePath
-                    try {
-                        android.media.MediaScannerConnection.scanFile(
-                            context,
-                            arrayOf(destFile.absolutePath),
-                            arrayOf(detectedMime),
-                            null
-                        )
-                    } catch (_: Exception) {}
-                }
-
-                validTmp.delete()
-
-                val stableId = Math.abs((persistedPath + title + artist).hashCode().toLong()) + 100_000L
-                val resolvedUri = persistedUri ?: return@withContext null
-                val formatLabel = detectedExt.uppercase()
-
-                // 3. Персистим метаданные скачанного трека в SharedPreferences чтобы loadSongs()/rescanStorage() никогда не теряли его
-                try {
-                    val dlPrefs = context.getSharedPreferences("mp3pro_downloaded_tracks", Context.MODE_PRIVATE)
-                    val existingRaw = dlPrefs.getString("tracks_json", null)
-                    val rootObj = if (!existingRaw.isNullOrBlank()) org.json.JSONObject(existingRaw) else org.json.JSONObject()
-                    val rec = org.json.JSONObject().apply {
-                        put("id", stableId)
-                        put("title", title)
-                        put("artist", artist)
-                        put("album", "Онлайн Загрузки")
-                        put("durationMs", measuredDurationMs)
-                        put("contentUri", resolvedUri.toString())
-                        put("dataPath", persistedPath)
-                        put("coverUrl", coverUrl)
-                        put("genre", genre)
-                        put("bitrate", formatLabel)
-                        put("folder", "Downloaded")
-                    }
-                    rootObj.put(stableId.toString(), rec)
-                    dlPrefs.edit().putString("tracks_json", rootObj.toString()).apply()
-                } catch (_: Exception) {}
-
-                DownloadedResult(resolvedUri, persistedPath, measuredDurationMs, stableId)
-            }
-
-            if (dlResult == null) {
-                _uiState.update {
-                    it.copy(
-                        onlineDownloadProgress = 0,
-                        onlineDownloadMessage = "Не удалось скачать: источник недоступен",
-                        statusToastMessage = "Не удалось скачать «$title» — проверьте интернет или выберите другой источник"
-                    )
-                }
-                return@launch
-            }
-
-            val newSong = Song(
-                id = dlResult.songId,
-                title = title,
-                artist = artist,
-                album = "Онлайн Загрузки",
-                durationMs = dlResult.durationMs,
-                contentUri = dlResult.finalUri,
-                dataPath = dlResult.dataPath,
-                coverUrl = coverUrl,
-                genre = genre,
-                bitrate = "Audio",
-                folder = "Downloaded",
-                isBuiltIn = false
-            )
-
-            _uiState.update { state ->
-                val withoutDup = state.songs.filterNot { it.id == newSong.id }
-                val updated = listOf(newSong) + withoutDup
-                val sorted = sortTrackList(filterAndProcessSongs(updated, state.hideShortSongs, state.blacklistedFolders), state.sortMode)
-                state.copy(
-                    songs = updated,
-                    filteredSongs = sorted,
-                    onlineDownloadProgress = 100,
-                    onlineDownloadMessage = "Успешно скачан трек: $title!",
-                    statusToastMessage = "Трек $title сохранен в Music/Downloaded и готов к воспроизведению",
-                    isOnlineSearchOpen = false
-                )
-            }
         }
     }
 
@@ -4754,17 +4448,20 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 return@launch
             }
             _uiState.update { it.copy(isLoadingYandexPlaylists = true) }
-            val result = yandexRepository.getUserPlaylists(token)
+            val result = yandexRepository.getAllAvailablePlaylists(token)
             if (result.isSuccess) {
                 val list = result.getOrNull().orEmpty()
+                val personalCount = list.count { it.category == com.tohsoft.music.data.yandex.YandexPlaylistCategory.PERSONAL }
+                val newCount = list.count { it.category == com.tohsoft.music.data.yandex.YandexPlaylistCategory.NEW_RELEASES }
+                val userCount = list.count { it.category == com.tohsoft.music.data.yandex.YandexPlaylistCategory.USER }
                 _uiState.update {
                     it.copy(
                         isLoadingYandexPlaylists = false,
                         yandexUserPlaylists = list,
                         yandexPlaylistDownloadStatus = if (list.isEmpty()) {
-                            "Пользовательских плейлистов не найдено — можно вставить ссылку на любой публичный плейлист ниже"
+                            "Плейлисты не найдены — можно вставить ссылку на любой публичный плейлист ниже"
                         } else {
-                            "Найдено плейлистов: ${list.size}"
+                            "Найдено: ${list.size} (для вас: $personalCount, новинки: $newCount, мои: $userCount)"
                         }
                     )
                 }
@@ -4791,7 +4488,12 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun downloadYandexPlaylist(summary: com.tohsoft.music.data.yandex.YandexPlaylistSummary, explicitToken: String = "") {
-        val ref = com.tohsoft.music.data.yandex.YandexPlaylistRef.OwnerAndKind(summary.owner, summary.kind)
+        val ref = when {
+            summary.isAlbum -> com.tohsoft.music.data.yandex.YandexPlaylistRef.Album(summary.kind)
+            !summary.playlistUuid.isNullOrBlank() && summary.owner.isBlank() ->
+                com.tohsoft.music.data.yandex.YandexPlaylistRef.Uuid(summary.playlistUuid)
+            else -> com.tohsoft.music.data.yandex.YandexPlaylistRef.OwnerAndKind(summary.owner, summary.kind)
+        }
         startYandexPlaylistDownload(ref, explicitToken, fallbackTitle = summary.title)
     }
 

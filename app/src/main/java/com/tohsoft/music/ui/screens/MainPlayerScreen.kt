@@ -43,17 +43,46 @@ import com.tohsoft.music.audio.BluetoothAudioDeviceInfo
 import com.tohsoft.music.data.model.Song
 import com.tohsoft.music.data.streaming.StreamingAccount
 import com.tohsoft.music.data.streaming.StreamingProvider
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
 import com.tohsoft.music.ui.components.CoverStyle
+import com.tohsoft.music.ui.components.HeaderAccountIcon
+import com.tohsoft.music.ui.components.HeaderAudioOutputIcon
+import com.tohsoft.music.ui.components.HeaderBackIcon
+import com.tohsoft.music.ui.components.HeaderBrandMarkIcon
+import com.tohsoft.music.ui.components.HeaderCloseIcon
+import com.tohsoft.music.ui.components.HeaderEqualizerIcon
+import com.tohsoft.music.ui.components.HeaderFilterIcon
+import com.tohsoft.music.ui.components.HeaderHomeIcon
+import com.tohsoft.music.ui.components.HeaderSearchIcon
+import com.tohsoft.music.ui.components.HeaderShuffleIcon
+import com.tohsoft.music.ui.components.PlayerChevronDownIcon
+import com.tohsoft.music.ui.components.PlayerClockIcon
+import com.tohsoft.music.ui.components.PlayerCoverIcon
 import com.tohsoft.music.ui.components.PlayerCoverView
+import com.tohsoft.music.ui.components.PlayerIslandIcon
+import com.tohsoft.music.ui.components.PlayerLyricsIcon
+import com.tohsoft.music.ui.components.PlayerMoreDotsIcon
+import com.tohsoft.music.ui.components.PlayerNextIcon
+import com.tohsoft.music.ui.components.PlayerPauseIcon
+import com.tohsoft.music.ui.components.PlayerPlayIcon
+import com.tohsoft.music.ui.components.PlayerPrevIcon
+import com.tohsoft.music.ui.components.PlayerQueueIcon
+import com.tohsoft.music.ui.components.PlayerRepeatIcon
+import com.tohsoft.music.ui.components.PlayerSpeedIcon
+import com.tohsoft.music.ui.components.PlayerTrashIcon
 import com.tohsoft.music.viewmodel.PlayerUiState
 import com.tohsoft.music.viewmodel.RepeatMode
 
-private val ColorTurquoise = Color(0xFF00C996)
-private val ColorTurquoiseDark = Color(0xFF008966)
-private val ColorDarkBgTop = Color(0xFF090D1E)
-private val ColorDarkBgMid = Color(0xFF0F1A3B)
-private val ColorDarkBgBottom = Color(0xFF070B18)
-private val ColorTextMuted = Color(0xFF8EA0BE)
+private val ColorTurquoise = Color(0xFF00D4A0)
+private val ColorTurquoiseDark = Color(0xFF008F6B)
+private val ColorDarkBgTop = Color(0xFF080C1B)
+private val ColorDarkBgMid = Color(0xFF0E1730)
+private val ColorDarkBgBottom = Color(0xFF060914)
+private val ColorSurfaceGlass = Color(0xFF121C34)
+private val ColorSurfaceBorder = Color(0x1FFFFFFF)
+private val ColorTextMuted = Color(0xFF8A9CBE)
 private val ColorYandexGold = Color(0xFFFFCC00)
 
 @Composable
@@ -140,10 +169,6 @@ fun MainPlayerScreen(
     onSearchCover: () -> Unit,
     onSelectGenreFilter: (String) -> Unit,
     onSortChange: (com.tohsoft.music.viewmodel.TrackSortMode) -> Unit = {},
-    onOpenOnlineSearch: () -> Unit = {},
-    onCloseOnlineSearch: () -> Unit = {},
-    onSearchOnline: (String) -> Unit = {},
-    onDownloadOnlineTrack: (String, String, String, String, String) -> Unit = { _, _, _, _, _ -> },
     onRescanStorage: () -> Unit = {},
     onOpenBlacklistFolders: () -> Unit = {},
     onCloseBlacklistFolders: () -> Unit = {},
@@ -287,11 +312,8 @@ fun MainPlayerScreen(
                             onSelectGenreFilter = onSelectGenreFilter,
                             onSelectTagFilter = onSelectTagFilter,
                             onSortChange = onSortChange,
-                            onOpenOnlineSearch = onOpenOnlineSearch,
-                            onOpenAccountsModal = onOpenAccountsModal,
                             onSongClick = onSongClick,
                             onSongMenuClick = onSongMenuClick,
-                            onOpenYandexModal = onOpenYandexModal,
                             onAddToPlaylist = onOpenAddToPlaylist,
                             downloadingSongIds = uiState.downloadingSongIds,
                             downloadProgressBySongId = uiState.downloadProgressBySongId,
@@ -683,20 +705,6 @@ fun MainPlayerScreen(
             )
         }
 
-        // Online Music Search & Download Modal Dialog
-        if (uiState.isOnlineSearchOpen) {
-            OnlineMusicSearchModal(
-                onDismiss = onCloseOnlineSearch,
-                onSearch = onSearchOnline,
-                isSearching = uiState.isSearchingOnline,
-                searchResults = uiState.onlineSearchResults,
-                searchError = uiState.onlineSearchError,
-                onDownload = onDownloadOnlineTrack,
-                downloadProgress = uiState.onlineDownloadProgress,
-                downloadMessage = uiState.onlineDownloadMessage
-            )
-        }
-
         // StorageScanner Interactive Bridge & Permissions Modal
         if (uiState.isStorageScannerOpen) {
             StorageScannerModal(
@@ -764,7 +772,7 @@ fun MainPlayerScreen(
 }
 
 // ------------------------------------------------------------------------------------------------
-// TOP TABS BAR WITH CAR HU QUICK ACCOUNT SWITCHER, YANDEX & EQ QUICK ACCESS
+// MODERN COMPACT TOP BAR: BRAND, VECTOR ACTIONS, SOURCE SWITCHER & SEGMENTED TABS
 // ------------------------------------------------------------------------------------------------
 @Composable
 fun TopTabsBar(
@@ -783,266 +791,362 @@ fun TopTabsBar(
     onNavigateBack: () -> Unit = {},
     onNavigateHome: () -> Unit = {}
 ) {
+    val isCar = com.tohsoft.music.BuildConfig.IS_CAR_EDITION
     val accountsCount = accounts.size
-    val hasActiveAccount = activeAccountId != null
+    val activeAccount = remember(accounts, activeAccountId) {
+        accounts.firstOrNull { it.id == activeAccountId }
+    }
+    val isYandexActive = activeAccount?.provider == StreamingProvider.YANDEX ||
+        activeAccount?.displayName?.contains("яндекс", ignoreCase = true) == true ||
+        activeAccount?.displayName?.contains("yandex", ignoreCase = true) == true
+
     Surface(
-        color = Color(0xFF090D1E),
-        modifier = Modifier.fillMaxWidth().statusBarsPadding()
+        color = Color.Transparent,
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color(0xF5080C1B), Color(0xE80A1024), Color.Transparent)
+                )
+            )
+            .statusBarsPadding()
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            // Верхняя полоса: навигация для ГУ (← и ⌂), брендинг плеера и быстрые ярлыки
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Row 1: Minimal Brand Mark + 3 Unified Glass Vector Controls
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .height(40.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.weight(1f, fill = false)
                 ) {
                     if (canNavigateBack) {
                         Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = Color(0x22FFFFFF),
-                            border = BorderStroke(1.dp, Color(0x38FFFFFF)),
-                            modifier = Modifier.clickable { onNavigateBack() }
+                            shape = CircleShape,
+                            color = ColorSurfaceGlass,
+                            border = BorderStroke(1.dp, ColorSurfaceBorder),
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .clickable { onNavigateBack() }
                         ) {
-                            Text(
-                                text = "←",
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 18.sp,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
-                            )
+                            Box(contentAlignment = Alignment.Center) {
+                                HeaderBackIcon(color = Color.White, size = 16.dp)
+                            }
                         }
-                        Spacer(Modifier.width(5.dp))
                     }
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = Color(0x2200C996),
-                        border = BorderStroke(1.dp, Color(0x5500C996)),
-                        modifier = Modifier.clickable { onNavigateHome() }
+                    if (isCar) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color(0x2200D4A0),
+                            border = BorderStroke(1.dp, Color(0x4400D4A0)),
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .clickable { onNavigateHome() }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                HeaderHomeIcon(color = ColorTurquoise, size = 16.dp)
+                            }
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { if (isCar) onNavigateHome() else onTabSelected(0) }
+                            .padding(vertical = 4.dp, horizontal = 2.dp)
                     ) {
+                        HeaderBrandMarkIcon(
+                            primary = ColorTurquoise,
+                            secondary = Color(0xFF38BDF8),
+                            size = 20.dp
+                        )
+                        Spacer(Modifier.width(7.dp))
                         Text(
-                            text = "⌂",
+                            text = "MP3",
+                            color = Color.White,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 16.sp,
+                            letterSpacing = 0.6.sp,
+                            maxLines = 1
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "PRO",
                             color = ColorTurquoise,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 17.sp,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 16.sp,
+                            letterSpacing = 0.6.sp,
+                            maxLines = 1
                         )
                     }
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "MP3",
-                        color = Color.White,
-                        fontWeight = FontWeight.Black,
-                        fontSize = 14.sp,
-                        letterSpacing = 0.5.sp,
-                        maxLines = 1
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        text = "PRO",
-                        color = ColorTurquoise,
-                        fontWeight = FontWeight.Black,
-                        fontSize = 14.sp,
-                        maxLines = 1
-                    )
                 }
+
+                // Only 3 clean, non-duplicated vector action buttons
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // Ярлык бесплатных стриминг-аккаунтов (Audius / Spotify / VK / SC / Яндекс)
-                    Surface(
-                        shape = RoundedCornerShape(17.dp),
-                        color = if (hasActiveAccount) Color(0x3300C996) else Color(0x2238BDF8),
-                        border = BorderStroke(1.dp, if (hasActiveAccount) ColorTurquoise else Color(0x4438BDF8)),
-                        modifier = Modifier
-                            .height(34.dp)
-                            .clip(RoundedCornerShape(17.dp))
-                            .clickable { onOpenAccountsModal() }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("👤", fontSize = 13.sp)
-                            if (accountsCount > 0) {
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    text = "${accountsCount}",
-                                    color = if (hasActiveAccount) ColorTurquoise else Color(0xFF7DD3FC),
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 11.sp
-                                )
-                            }
-                        }
+                    val outputTint = when {
+                        isYandexStationOutputActive -> Color(0xFFC084FC)
+                        isBluetoothOutputActive -> Color(0xFF38BDF8)
+                        else -> Color(0xFFCBD5E1)
                     }
-                    // Ярлык вывода звука на Яндекс Станцию / Bluetooth-колонку
+                    val outputBg = when {
+                        isYandexStationOutputActive -> Color(0x2EA855F7)
+                        isBluetoothOutputActive -> Color(0x2838BDF8)
+                        else -> ColorSurfaceGlass
+                    }
+                    val outputBorder = when {
+                        isYandexStationOutputActive -> Color(0x66A855F7)
+                        isBluetoothOutputActive -> Color(0x6638BDF8)
+                        else -> ColorSurfaceBorder
+                    }
                     Surface(
                         shape = CircleShape,
-                        color = when {
-                            isYandexStationOutputActive -> Color(0x44A855F7)
-                            isBluetoothOutputActive -> Color(0x4438BDF8)
-                            else -> Color(0x2238BDF8)
-                        },
-                        border = BorderStroke(
-                            1.dp,
-                            when {
-                                isYandexStationOutputActive -> Color(0x88A855F7)
-                                isBluetoothOutputActive -> Color(0x8838BDF8)
-                                else -> Color(0x4438BDF8)
-                            }
-                        ),
+                        color = outputBg,
+                        border = BorderStroke(1.dp, outputBorder),
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(36.dp)
                             .clip(CircleShape)
                             .clickable { onOpenBluetoothDialog() }
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = if (isBluetoothOutputActive) "🔊" else "📡",
-                                fontSize = 14.sp
-                            )
+                            HeaderAudioOutputIcon(color = outputTint, size = 18.dp)
                         }
                     }
-                    // Ярлык Яндекс Музыка
+
                     Surface(
                         shape = CircleShape,
-                        color = Color(0x22FFCC00),
-                        border = BorderStroke(1.dp, Color(0x55FFCC00)),
+                        color = ColorSurfaceGlass,
+                        border = BorderStroke(1.dp, Color(0x3300D4A0)),
                         modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .clickable { onOpenYandexModal() }
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text("🟡", fontSize = 14.sp)
-                        }
-                    }
-                    // Ярлык 10-полосный эквалайзер
-                    Surface(
-                        shape = CircleShape,
-                        color = Color(0x2200C996),
-                        border = BorderStroke(1.dp, Color(0x5500C996)),
-                        modifier = Modifier
-                            .size(34.dp)
+                            .size(36.dp)
                             .clip(CircleShape)
                             .clickable { onOpenEqualizer() }
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Text("🎚", fontSize = 14.sp)
+                            HeaderEqualizerIcon(color = ColorTurquoise, size = 18.dp)
+                        }
+                    }
+
+                    // Unified Accounts / Source Button (single source of truth instead of 3 duplicate icons)
+                    val accAccent = when {
+                        isYandexActive -> ColorYandexGold
+                        activeAccount != null -> ColorTurquoise
+                        else -> Color(0xFFCBD5E1)
+                    }
+                    val accBg = when {
+                        isYandexActive -> Color(0x24FFCC00)
+                        activeAccount != null -> Color(0x2400D4A0)
+                        else -> ColorSurfaceGlass
+                    }
+                    val accBorder = when {
+                        isYandexActive -> Color(0x66FFCC00)
+                        activeAccount != null -> Color(0x5500D4A0)
+                        else -> ColorSurfaceBorder
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = accBg,
+                        border = BorderStroke(1.dp, accBorder),
+                        modifier = Modifier
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .clickable { onOpenAccountsModal() }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = if (accountsCount > 0) 10.dp else 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            HeaderAccountIcon(color = accAccent, size = 17.dp)
+                            if (accountsCount > 0) {
+                                Text(
+                                    text = "$accountsCount",
+                                    color = accAccent,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // Быстрый переключатель аккаунтов для автомобильного ГУ (очищает список треков перед загрузкой нового аккаунта)
-            if (com.tohsoft.music.BuildConfig.IS_CAR_EDITION || accounts.isNotEmpty()) {
-                LazyRow(
+            // Row 2: Segmented Glass Tab Switcher
+            Surface(
+                shape = RoundedCornerShape(13.dp),
+                color = Color(0xFF0E162B),
+                border = BorderStroke(1.dp, Color(0x18FFFFFF)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(40.dp)
+            ) {
+                Row(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        .fillMaxSize()
+                        .padding(3.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    item {
+                    val tabs = listOf("Песни", "Папки", "Плейлисты", "Настройки")
+                    tabs.forEachIndexed { index, title ->
+                        val isSelected = activeTab == index
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (isSelected) Color(0x2A00D4A0) else Color.Transparent
+                                )
+                                .border(
+                                    width = if (isSelected) 1.dp else 0.dp,
+                                    color = if (isSelected) Color(0x5500D4A0) else Color.Transparent,
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .clickable { onTabSelected(index) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = title,
+                                color = if (isSelected) Color.White else ColorTextMuted,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                fontSize = if (title.length > 7) 11.sp else 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Compact Source Switcher (single-line, clean ellipsis, only on Songs tab or Car Edition)
+            if ((isCar || accounts.isNotEmpty()) && activeTab == 0) {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    item(key = "src_local") {
                         val isLocalActive = activeAccountId == null
                         Surface(
                             shape = RoundedCornerShape(10.dp),
-                            color = if (isLocalActive) ColorTurquoise else Color(0xFF141E36),
-                            border = BorderStroke(1.dp, if (isLocalActive) ColorTurquoise else Color(0x33FFFFFF)),
-                            modifier = Modifier.clickable {
-                                if (!isLocalActive) onSelectActiveAccount(null)
-                            }
+                            color = if (isLocalActive) Color(0x2800D4A0) else Color(0x12FFFFFF),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isLocalActive) Color(0x7700D4A0) else Color(0x18FFFFFF)
+                            ),
+                            modifier = Modifier
+                                .height(30.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { if (!isLocalActive) onSelectActiveAccount(null) }
                         ) {
-                            Text(
-                                text = "💾 Локальные / USB",
-                                color = if (isLocalActive) Color(0xFF070B18) else Color.White,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = if (com.tohsoft.music.BuildConfig.IS_CAR_EDITION) 12.sp else 11.sp,
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isLocalActive) ColorTurquoise else Color(0xFF64748B))
+                                )
+                                Text(
+                                    text = if (isCar) "Память / USB" else "Локальные",
+                                    color = if (isLocalActive) Color.White else Color(0xFFB4C2DA),
+                                    fontWeight = if (isLocalActive) FontWeight.SemiBold else FontWeight.Medium,
+                                    fontSize = 11.sp,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                     items(accounts, key = { it.id }) { acc ->
                         val isSelected = acc.id == activeAccountId
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (isSelected) Color(0xFFFFCC00) else Color(0xFF141E36),
-                            border = BorderStroke(1.dp, if (isSelected) Color(0xFFFFCC00) else Color(0x3338BDF8)),
-                            modifier = Modifier.clickable {
-                                if (!isSelected) onSelectActiveAccount(acc.id)
+                        val isYandex = acc.provider == StreamingProvider.YANDEX ||
+                            acc.displayName.contains("яндекс", ignoreCase = true)
+                        val dotColor = if (isYandex) ColorYandexGold else Color(0xFF38BDF8)
+                        val cleanName = remember(acc.displayName) {
+                            val trimmed = acc.displayName
+                                .substringAfter(":", acc.displayName)
+                                .trim()
+                            val parts = trimmed.split(Regex("\\s+")).filter { it.isNotBlank() }
+                            when {
+                                parts.size >= 2 -> "${parts[0]} ${parts[1].first()}."
+                                trimmed.isNotBlank() -> trimmed
+                                else -> "Аккаунт"
                             }
-                        ) {
-                            Text(
-                                text = "👤 ${acc.displayName} (${acc.tracks.size})",
-                                color = if (isSelected) Color(0xFF070B18) else Color(0xFFE2E8F0),
-                                fontWeight = FontWeight.Bold,
-                                fontSize = if (com.tohsoft.music.BuildConfig.IS_CAR_EDITION) 12.sp else 11.sp,
-                                maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
-                            )
                         }
-                    }
-                    item {
                         Surface(
                             shape = RoundedCornerShape(10.dp),
-                            color = Color(0x2238BDF8),
-                            border = BorderStroke(1.dp, Color(0x5538BDF8)),
-                            modifier = Modifier.clickable { onOpenAccountsModal() }
+                            color = if (isSelected) dotColor.copy(alpha = 0.22f) else Color(0x12FFFFFF),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isSelected) dotColor.copy(alpha = 0.85f) else Color(0x18FFFFFF)
+                            ),
+                            modifier = Modifier
+                                .height(30.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { if (!isSelected) onSelectActiveAccount(acc.id) }
                         ) {
-                            Text(
-                                text = "➕ Аккаунт",
-                                color = Color(0xFF7DD3FC),
-                                fontWeight = FontWeight.Bold,
-                                fontSize = if (com.tohsoft.music.BuildConfig.IS_CAR_EDITION) 12.sp else 11.sp,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(dotColor)
+                                )
+                                Text(
+                                    text = "$cleanName · ${acc.tracks.size}",
+                                    color = if (isSelected) Color.White else Color(0xFFB4C2DA),
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
-                }
-            }
-
-            // Полноширинная строка 4 вкладок без наездов на иконки и перекрытий
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(42.dp)
-                    .padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val tabs = listOf("ПЕСНИ", "ПАПКИ", "ПЛЕЙЛИСТЫ", "НАСТРОЙКИ")
-                tabs.forEachIndexed { index, title ->
-                    val isSelected = activeTab == index
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clickable { onTabSelected(index) },
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Text(
-                            text = title,
-                            color = if (isSelected) ColorTurquoise else ColorTextMuted,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            fontSize = 12.sp,
-                            maxLines = 1
-                        )
-                        if (isSelected) {
+                    item(key = "src_yandex_sync") {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0x18FFCC00),
+                            border = BorderStroke(1.dp, Color(0x38FFCC00)),
+                            modifier = Modifier
+                                .height(30.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onOpenYandexModal() }
+                        ) {
                             Box(
-                                Modifier
-                                    .padding(top = 4.dp)
-                                    .width(42.dp)
-                                    .height(3.dp)
-                                    .background(ColorTurquoise, RoundedCornerShape(2.dp))
-                            )
-                        } else {
-                            Spacer(Modifier.height(7.dp))
+                                modifier = Modifier.padding(horizontal = 9.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Яндекс",
+                                    color = ColorYandexGold,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 11.sp,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                 }
@@ -1052,7 +1156,7 @@ fun TopTabsBar(
 }
 
 // ------------------------------------------------------------------------------------------------
-// SONGS TAB CONTENT: SEARCH, SORT, GENRE & TRACKDATABASE TAG FILTER CHIPS & SONG LIST
+// SONGS TAB CONTENT: COMPACT SEARCH + GROUPED FILTER/SORT SHEET + CLEAN TRACK LIST
 // ------------------------------------------------------------------------------------------------
 @Composable
 fun SongsTabContent(
@@ -1068,191 +1172,247 @@ fun SongsTabContent(
     onSelectGenreFilter: (String) -> Unit,
     onSelectTagFilter: (String) -> Unit = {},
     onSortChange: (com.tohsoft.music.viewmodel.TrackSortMode) -> Unit = {},
-    onOpenOnlineSearch: () -> Unit = {},
-    onOpenAccountsModal: () -> Unit = {},
     onSongClick: (Song) -> Unit,
     onSongMenuClick: (Song) -> Unit,
-    onOpenYandexModal: () -> Unit,
     onAddToPlaylist: (Song) -> Unit = {},
     downloadingSongIds: Set<Long> = emptySet(),
     downloadProgressBySongId: Map<Long, Int> = emptyMap(),
     onDownloadYandexTrack: (Song) -> Unit = {},
     onShuffleAll: () -> Unit
 ) {
-    val genreChips = listOf("Все", "Drum & Bass", "Techno", "Rock", "Synthwave", "Trap", "Acoustic", "Lo-Fi", "Локальные")
+    val genreChips = remember {
+        listOf("Все", "Drum & Bass", "Techno", "Rock", "Synthwave", "Trap", "Acoustic", "Lo-Fi", "Локальные")
+    }
+    var isFilterSheetOpen by remember { mutableStateOf(false) }
+
+    val hasGenreFilter = activeGenreFilter != "Все" && activeGenreFilter.isNotBlank()
+    val hasTagFilter = activeTagFilter.isNotBlank()
+    val hasCustomSort = sortMode != com.tohsoft.music.viewmodel.TrackSortMode.TITLE_ASC
+    val activeFilterCount = (if (hasGenreFilter) 1 else 0) +
+        (if (hasTagFilter) 1 else 0) +
+        (if (hasCustomSort) 1 else 0)
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Search & Controls Subheader
+        // Unified Single-Row Smart Search + Grouped Filter/Sort Trigger + Shuffle Action
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 14.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text("🔍", fontSize = 18.sp, color = ColorTextMuted)
-            Spacer(Modifier.width(6.dp))
-            TextField(
-                value = searchQuery,
-                onValueChange = onSearchChange,
-                placeholder = {
-                    Text(
-                        "Поиск треков (${songs.size})",
-                        color = ColorTextMuted,
-                        fontSize = 14.sp
-                    )
-                },
-                modifier = Modifier.weight(1f),
-                colors = TextFieldDefaults.colors(
-                    focusedContainerColor = Color.Transparent,
-                    unfocusedContainerColor = Color.Transparent,
-                    focusedIndicatorColor = Color.Transparent,
-                    unfocusedIndicatorColor = Color.Transparent,
-                    focusedTextColor = Color.White,
-                    unfocusedTextColor = Color.White
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = ColorSurfaceGlass,
+                border = BorderStroke(
+                    1.dp,
+                    if (searchQuery.isNotBlank()) Color(0x6600D4A0) else ColorSurfaceBorder
                 ),
-                singleLine = true
-            )
-            IconButton(onClick = onShuffleAll) {
-                Text("🔀", fontSize = 18.sp)
-            }
-            IconButton(onClick = onOpenAccountsModal) {
-                Text("👤", fontSize = 16.sp)
-            }
-            IconButton(onClick = onOpenOnlineSearch) {
-                Text("🌐", fontSize = 16.sp)
-            }
-            IconButton(onClick = onOpenYandexModal) {
-                Text("🟡", fontSize = 16.sp)
-            }
-        }
-
-        // Sorting Row & Online Tracks Shortcut
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
                 modifier = Modifier
                     .weight(1f)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    .height(42.dp)
             ) {
-                listOf(
-                    com.tohsoft.music.viewmodel.TrackSortMode.TITLE_ASC to "🔤 А-Я",
-                    com.tohsoft.music.viewmodel.TrackSortMode.ARTIST to "🎤 Артист",
-                    com.tohsoft.music.viewmodel.TrackSortMode.ALBUM to "💿 Альбом",
-                    com.tohsoft.music.viewmodel.TrackSortMode.FOLDER to "📁 Папка",
-                    com.tohsoft.music.viewmodel.TrackSortMode.MOST_PLAYED to "▶ Популяр."
-                ).forEach { (mode, label) ->
-                    val isModeActive = sortMode == mode
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    HeaderSearchIcon(
+                        color = if (searchQuery.isNotBlank()) ColorTurquoise else ColorTextMuted,
+                        size = 16.dp
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (searchQuery.isEmpty()) {
+                            Text(
+                                text = "Поиск треков",
+                                color = ColorTextMuted,
+                                fontSize = 13.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = onSearchChange,
+                            singleLine = true,
+                            textStyle = TextStyle(
+                                color = Color.White,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            cursorBrush = SolidColor(ColorTurquoise),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    if (searchQuery.isNotEmpty()) {
+                        Spacer(Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x22FFFFFF))
+                                .clickable { onSearchChange("") },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            HeaderCloseIcon(color = Color.White, size = 10.dp)
+                        }
+                    } else {
+                        Spacer(Modifier.width(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color(0x16FFFFFF)
+                        ) {
+                            Text(
+                                text = "${songs.size}",
+                                color = Color(0xFF9FB0CC),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Grouped Filter & Sort Sheet Trigger
+            Box {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (activeFilterCount > 0) Color(0x2800D4A0) else ColorSurfaceGlass,
+                    border = BorderStroke(
+                        1.dp,
+                        if (activeFilterCount > 0) Color(0x7700D4A0) else ColorSurfaceBorder
+                    ),
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { isFilterSheetOpen = true }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        HeaderFilterIcon(
+                            color = if (activeFilterCount > 0) ColorTurquoise else Color(0xFFCBD5E1),
+                            size = 18.dp
+                        )
+                    }
+                }
+                if (activeFilterCount > 0) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (isModeActive) ColorTurquoise else Color(0x1AFFFFFF))
-                            .clickable { onSortChange(mode) }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .align(Alignment.TopEnd)
+                            .offset(x = 2.dp, y = (-2).dp)
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .background(ColorTurquoise),
+                        contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = label,
-                            fontSize = 10.sp,
-                            fontWeight = if (isModeActive) FontWeight.Bold else FontWeight.Normal,
-                            color = if (isModeActive) Color(0xFF090D1E) else Color.White,
-                            maxLines = 1
+                            text = "$activeFilterCount",
+                            color = Color(0xFF06130E),
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Black
                         )
                     }
                 }
             }
 
-            Button(
-                onClick = onOpenOnlineSearch,
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB)),
-                shape = RoundedCornerShape(8.dp),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                modifier = Modifier.height(26.dp)
+            // Primary Shuffle All Action
+            Surface(
+                shape = CircleShape,
+                color = ColorTurquoise,
+                shadowElevation = 4.dp,
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .clickable { onShuffleAll() }
             ) {
-                Text("⬇ Скачать онлайн", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                Box(contentAlignment = Alignment.Center) {
+                    HeaderShuffleIcon(color = Color(0xFF06130E), size = 18.dp)
+                }
+            }
+        }
+
+        // Compact Active Filters Strip — hidden by default so the track list breathes!
+        if (activeFilterCount > 0) {
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (hasCustomSort) {
+                    item(key = "active_sort") {
+                        ActiveFilterChip(
+                            label = sortShortLabel(sortMode),
+                            accent = ColorTurquoise,
+                            onRemove = { onSortChange(com.tohsoft.music.viewmodel.TrackSortMode.TITLE_ASC) }
+                        )
+                    }
+                }
+                if (hasGenreFilter) {
+                    item(key = "active_genre") {
+                        ActiveFilterChip(
+                            label = activeGenreFilter,
+                            accent = ColorTurquoise,
+                            onRemove = { onSelectGenreFilter("Все") }
+                        )
+                    }
+                }
+                if (hasTagFilter) {
+                    item(key = "active_tag") {
+                        ActiveFilterChip(
+                            label = "#$activeTagFilter",
+                            accent = Color(0xFF38BDF8),
+                            onRemove = { onSelectTagFilter("") }
+                        )
+                    }
+                }
+                item(key = "clear_all_filters") {
+                    Text(
+                        text = "Сбросить",
+                        color = ColorTextMuted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                onSortChange(com.tohsoft.music.viewmodel.TrackSortMode.TITLE_ASC)
+                                onSelectGenreFilter("Все")
+                                onSelectTagFilter("")
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
             }
         }
 
         Spacer(Modifier.height(4.dp))
+        HorizontalDivider(color = Color(0x16FFFFFF), thickness = 0.5.dp)
 
-        // Horizontal Genre Filter Chips
-        LazyRow(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            items(genreChips, key = { it }) { genre ->
-                val isSelected = (genre == activeGenreFilter) || (genre == "Drum & Bass" && activeGenreFilter.contains("Drum"))
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = if (isSelected) ColorTurquoise else Color(0xFF141F3C),
-                    border = BorderStroke(1.dp, if (isSelected) ColorTurquoise else Color(0x333A4D6B)),
-                    modifier = Modifier.clickable { onSelectGenreFilter(if (isSelected && genre != "Все") "Все" else genre) }
-                ) {
-                    Text(
-                        text = genre,
-                        color = if (isSelected) Color(0xFF060919) else Color.White,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                    )
-                }
-            }
+        if (isFilterSheetOpen) {
+            LibraryFilterSheet(
+                sortMode = sortMode,
+                genres = genreChips,
+                activeGenre = activeGenreFilter,
+                tags = availableTags,
+                activeTag = activeTagFilter,
+                onSelectSort = onSortChange,
+                onSelectGenre = { genre -> onSelectGenreFilter(genre) },
+                onSelectTag = { tag -> onSelectTagFilter(tag) },
+                onResetAll = {
+                    onSortChange(com.tohsoft.music.viewmodel.TrackSortMode.TITLE_ASC)
+                    onSelectGenreFilter("Все")
+                    onSelectTagFilter("")
+                },
+                onDismiss = { isFilterSheetOpen = false }
+            )
         }
-
-        // TrackDatabase User #Tag Filter Chips
-        if (availableTags.isNotEmpty()) {
-            LazyRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 3.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                item {
-                    val allActive = activeTagFilter.isBlank()
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (allActive) Color(0x3338BDF8) else Color(0x11FFFFFF),
-                        border = BorderStroke(1.dp, if (allActive) Color(0xFF38BDF8) else Color(0x22FFFFFF)),
-                        modifier = Modifier.clickable { onSelectTagFilter("") }
-                    ) {
-                        Text(
-                            text = "#все-теги",
-                            color = if (allActive) Color(0xFF7DD3FC) else ColorTextMuted,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                    }
-                }
-                items(availableTags, key = { it }) { tag ->
-                    val isTagActive = activeTagFilter.equals(tag, ignoreCase = true)
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isTagActive) Color(0xFF38BDF8) else Color(0xFF131D38),
-                        border = BorderStroke(1.dp, if (isTagActive) Color(0xFF38BDF8) else Color(0x3338BDF8)),
-                        modifier = Modifier.clickable {
-                            onSelectTagFilter(if (isTagActive) "" else tag)
-                        }
-                    ) {
-                        Text(
-                            text = "#${tag}",
-                            color = if (isTagActive) Color(0xFF060919) else Color(0xFF93C5FD),
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                    }
-                }
-            }
-        }
-
-        Divider(color = Color(0x22FFFFFF), thickness = 0.5.dp, modifier = Modifier.padding(top = 4.dp))
 
         if (songs.isEmpty()) {
             Box(Modifier.fillMaxSize(), Alignment.Center) {
@@ -1288,6 +1448,256 @@ fun SongsTabContent(
                     )
                 }
             }
+        }
+    }
+}
+
+private fun sortShortLabel(mode: com.tohsoft.music.viewmodel.TrackSortMode): String = when (mode) {
+    com.tohsoft.music.viewmodel.TrackSortMode.TITLE_ASC -> "А–Я"
+    com.tohsoft.music.viewmodel.TrackSortMode.ARTIST -> "Артист"
+    com.tohsoft.music.viewmodel.TrackSortMode.ALBUM -> "Альбом"
+    com.tohsoft.music.viewmodel.TrackSortMode.FOLDER -> "Папка"
+    com.tohsoft.music.viewmodel.TrackSortMode.DURATION -> "Длина"
+    com.tohsoft.music.viewmodel.TrackSortMode.MOST_PLAYED -> "Популярные"
+}
+
+@Composable
+private fun ActiveFilterChip(
+    label: String,
+    accent: Color,
+    onRemove: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = accent.copy(alpha = 0.16f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.50f)),
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable { onRemove() }
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Text(
+                text = label,
+                color = accent,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
+            )
+            HeaderCloseIcon(color = accent, size = 8.dp)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun LibraryFilterSheet(
+    sortMode: com.tohsoft.music.viewmodel.TrackSortMode,
+    genres: List<String>,
+    activeGenre: String,
+    tags: List<String>,
+    activeTag: String,
+    onSelectSort: (com.tohsoft.music.viewmodel.TrackSortMode) -> Unit,
+    onSelectGenre: (String) -> Unit,
+    onSelectTag: (String) -> Unit,
+    onResetAll: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sortOptions = remember {
+        listOf(
+            com.tohsoft.music.viewmodel.TrackSortMode.TITLE_ASC to "А–Я",
+            com.tohsoft.music.viewmodel.TrackSortMode.ARTIST to "Артист",
+            com.tohsoft.music.viewmodel.TrackSortMode.ALBUM to "Альбом",
+            com.tohsoft.music.viewmodel.TrackSortMode.FOLDER to "Папка",
+            com.tohsoft.music.viewmodel.TrackSortMode.MOST_PLAYED to "Популярные"
+        )
+    }
+    val hasActive = activeGenre != "Все" ||
+        activeTag.isNotBlank() ||
+        sortMode != com.tohsoft.music.viewmodel.TrackSortMode.TITLE_ASC
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF0E1529),
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(top = 12.dp, bottom = 6.dp)
+                    .width(38.dp)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(Color(0x33FFFFFF))
+            )
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 6.dp)
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Фильтры и сортировка",
+                    color = Color.White,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                if (hasActive) {
+                    Text(
+                        text = "Сбросить",
+                        color = ColorTurquoise,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onResetAll() }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Сортировка",
+                    color = ColorTextMuted,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    sortOptions.forEach { (mode, label) ->
+                        val selected = sortMode == mode
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) ColorTurquoise else Color(0xFF16203B),
+                            border = BorderStroke(1.dp, if (selected) ColorTurquoise else Color(0x22FFFFFF)),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onSelectSort(mode) }
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (selected) Color(0xFF06130E) else Color.White,
+                                fontSize = 12.5.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Жанры",
+                    color = ColorTextMuted,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    genres.forEach { genre ->
+                        val selected = genre == activeGenre ||
+                            (genre == "Drum & Bass" && activeGenre.contains("Drum"))
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) Color(0x2800D4A0) else Color(0xFF16203B),
+                            border = BorderStroke(1.dp, if (selected) ColorTurquoise else Color(0x22FFFFFF)),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    onSelectGenre(if (selected && genre != "Все") "Все" else genre)
+                                }
+                        ) {
+                            Text(
+                                text = genre,
+                                color = if (selected) ColorTurquoise else Color(0xFFE2E8F0),
+                                fontSize = 12.5.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (tags.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Теги",
+                        color = ColorTextMuted,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val allActive = activeTag.isBlank()
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (allActive) Color(0x2838BDF8) else Color(0xFF16203B),
+                            border = BorderStroke(1.dp, if (allActive) Color(0xFF38BDF8) else Color(0x22FFFFFF)),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onSelectTag("") }
+                        ) {
+                            Text(
+                                text = "#все-теги",
+                                color = if (allActive) Color(0xFF7DD3FC) else Color(0xFFCBD5E1),
+                                fontSize = 12.sp,
+                                fontWeight = if (allActive) FontWeight.Bold else FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                        tags.forEach { tag ->
+                            val selected = activeTag.equals(tag, ignoreCase = true)
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) Color(0xFF38BDF8) else Color(0xFF16203B),
+                                border = BorderStroke(1.dp, if (selected) Color(0xFF38BDF8) else Color(0x3338BDF8)),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onSelectTag(if (selected) "" else tag) }
+                            ) {
+                                Text(
+                                    text = "#$tag",
+                                    color = if (selected) Color(0xFF06130E) else Color(0xFF93C5FD),
+                                    fontSize = 12.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Button(
+                onClick = onDismiss,
+                colors = ButtonDefaults.buttonColors(containerColor = ColorTurquoise),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(46.dp)
+            ) {
+                Text("Готово", color = Color(0xFF06130E), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            }
+
+            Spacer(Modifier.height(6.dp))
         }
     }
 }
@@ -1868,7 +2278,7 @@ fun BottomMiniPlayerBar(
 }
 
 // ------------------------------------------------------------------------------------------------
-// FULLSCREEN PLAYER: REAL COVER VIEW, STYLE SWITCHER, DOLBY ATMOS & CONTROLS
+// FULLSCREEN PLAYER: CLEAN HERO STAGE, VECTOR TRANSPORT & GROUPED TOOLS SHEET
 // ------------------------------------------------------------------------------------------------
 @Composable
 fun FullPlayerScreen(
@@ -1923,521 +2333,973 @@ fun FullPlayerScreen(
     onRequestOverlayPermission: () -> Unit = {},
     onPromptDeleteSong: (Song) -> Unit = {}
 ) {
+    var showToolsSheet by remember { mutableStateOf(false) }
+
+    val isCarEdition = com.tohsoft.music.BuildConfig.IS_CAR_EDITION
     val nebulaBrush = Brush.verticalGradient(
         listOf(
-            Color(0xFF070B1A),
-            Color(0xFF0F1E4A),
-            Color(0xFF0A1333),
+            Color(0xFF070C1D),
+            Color(0xFF0C1A3A),
+            Color(0xFF081229),
             Color(0xFF040711)
         )
     )
 
-    Column(
+    val outputAccent = when {
+        isYandexStationOutputActive -> Color(0xFFC084FC)
+        isBluetoothOutputActive -> Color(0xFF38BDF8)
+        else -> Color(0xFFCBD5E1)
+    }
+    val outputContainer = when {
+        isYandexStationOutputActive -> Color(0x28A855F7)
+        isBluetoothOutputActive -> Color(0x2438BDF8)
+        else -> Color(0x16FFFFFF)
+    }
+    val outputBorder = when {
+        isYandexStationOutputActive -> Color(0x70A855F7)
+        isBluetoothOutputActive -> Color(0x6638BDF8)
+        else -> Color(0x22FFFFFF)
+    }
+
+    val sleepTimerBadge = com.tohsoft.music.util.SleepTimerUtils.formatCompactBadge(
+        secondsLeft = sleepTimerSecondsLeft,
+        endOfTrack = sleepTimerEndOfTrack
+    )
+    val speedLabel = com.tohsoft.music.util.PlaybackSpeedPolicy.formatSpeedLabel(playbackSpeed)
+    val isCustomSpeed = kotlin.math.abs(playbackSpeed - 1.0f) > 0.01f
+    val hasActiveExtra = isCustomSpeed || skipSilenceEnabled || isSearchingCover
+
+    val posFormatted = formatMs(currentPositionMs)
+    val durFormatted = formatMs(durationMs)
+    val progress = if (durationMs > 0L) {
+        (currentPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(nebulaBrush)
             .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceBetween
     ) {
-        // Top Action Bar
-        Row(
+        // Subtle ambient radial halo behind cover stage
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 2.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+                .height(380.dp)
+                .align(Alignment.TopCenter)
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            Color(0x1F00D4A0),
+                            Color(0x1238BDF8),
+                            Color.Transparent
+                        ),
+                        radius = 560f
+                    )
+                )
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 20.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            // 1. MINIMAL 3-ZONE TOP BAR (Collapse | Queue context | Audio Output + Track Menu)
             Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = Color(0x22FFFFFF),
-                    border = BorderStroke(1.dp, Color(0x33FFFFFF)),
-                    modifier = Modifier.clickable { onClose() }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x16FFFFFF))
+                            .border(1.dp, Color(0x1FFFFFFF), CircleShape)
+                            .clickable(onClick = onClose),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        PlayerChevronDownIcon(color = Color.White, size = 20.dp)
+                    }
+                    if (isCarEdition) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x1F00D4A0))
+                                .border(1.dp, Color(0x4D00D4A0), CircleShape)
+                                .clickable(onClick = onGoHome),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            HeaderHomeIcon(color = ColorTurquoise, size = 18.dp)
+                        }
+                    }
+                }
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 10.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onOpenQueueClick)
+                        .padding(vertical = 4.dp)
                 ) {
                     Text(
-                        text = "←",
-                        color = Color.White,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        text = if (playbackQueueSize > 0) "$playbackQueueTitle · $playbackQueueSize" else "Сейчас играет",
+                        color = Color.White.copy(alpha = 0.90f),
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = activeAudioOutputLabel,
+                        color = if (isBluetoothOutputActive || isYandexStationOutputActive) outputAccent else ColorTextMuted,
+                        fontSize = 10.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = Color(0x2200C996),
-                    border = BorderStroke(1.dp, Color(0x5500C996)),
-                    modifier = Modifier.clickable { onGoHome() }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(outputContainer)
+                            .border(1.dp, outputBorder, CircleShape)
+                            .clickable(onClick = onOpenBluetoothDialog),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        HeaderAudioOutputIcon(color = outputAccent, size = 18.dp)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x16FFFFFF))
+                            .border(1.dp, Color(0x1FFFFFFF), CircleShape)
+                            .clickable(onClick = onMenuClick),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        PlayerMoreDotsIcon(color = Color.White, vertical = true, size = 18.dp)
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            // 2. CLEAN SEGMENTED SWITCH: Обложка | Текст (replaces scrolling emoji style strip)
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFF0E162B))
+                    .border(1.dp, Color(0x1FFFFFFF), RoundedCornerShape(14.dp))
+                    .padding(3.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val coverActive = !isLyricsViewOpen
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(if (coverActive) Color(0x2800D4A0) else Color.Transparent)
+                        .border(
+                            width = 1.dp,
+                            color = if (coverActive) Color(0x5900D4A0) else Color.Transparent,
+                            shape = RoundedCornerShape(11.dp)
+                        )
+                        .clickable {
+                            if (isLyricsViewOpen) {
+                                onToggleLyricsView()
+                            } else {
+                                onCycleCoverStyle()
+                            }
+                        }
+                        .padding(horizontal = 16.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    PlayerCoverIcon(
+                        color = if (coverActive) ColorTurquoise else ColorTextMuted,
+                        size = 15.dp
+                    )
                     Text(
-                        text = "⌂",
-                        color = ColorTurquoise,
-                        fontSize = 19.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                        text = if (coverActive) coverStyle.title else "Обложка",
+                        color = if (coverActive) Color.White else ColorTextMuted,
+                        fontSize = 12.sp,
+                        fontWeight = if (coverActive) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(if (isLyricsViewOpen) Color(0x2838BDF8) else Color.Transparent)
+                        .border(
+                            width = 1.dp,
+                            color = if (isLyricsViewOpen) Color(0x5938BDF8) else Color.Transparent,
+                            shape = RoundedCornerShape(11.dp)
+                        )
+                        .clickable {
+                            if (!isLyricsViewOpen) onToggleLyricsView()
+                        }
+                        .padding(horizontal = 16.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    PlayerLyricsIcon(
+                        color = if (isLyricsViewOpen) Color(0xFF7DD3FC) else ColorTextMuted,
+                        size = 15.dp
+                    )
+                    Text(
+                        text = "Текст",
+                        color = if (isLyricsViewOpen) Color.White else ColorTextMuted,
+                        fontSize = 12.sp,
+                        fontWeight = if (isLyricsViewOpen) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1
                     )
                 }
             }
 
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
+            // 3. HERO STAGE: INTERACTIVE COVER ART OR SYNCHRONIZED LYRICS
+            Box(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(horizontal = 6.dp)
+                    .fillMaxWidth()
+                    .padding(vertical = 12.dp),
+                contentAlignment = Alignment.Center
             ) {
+                if (isLyricsViewOpen) {
+                    com.tohsoft.music.ui.components.SyncedLyricsView(
+                        songTitle = song.title,
+                        songArtist = song.artist,
+                        lines = lyricsLines,
+                        isSynced = isLyricsSynced,
+                        sourceLabel = lyricsSourceLabel,
+                        isLoading = isLoadingLyrics,
+                        rawText = lyricsRawText,
+                        currentPositionMs = currentPositionMs,
+                        onSeekTo = onSeekTo,
+                        onRefreshOnline = onRefreshLyricsOnline,
+                        onSaveCustomLyrics = onSaveCustomLyrics,
+                        onCloseLyrics = onToggleLyricsView
+                    )
+                } else {
+                    PlayerCoverView(
+                        coverModel = song.coverUrl ?: song.albumArtUri,
+                        isPlaying = isPlaying,
+                        style = coverStyle,
+                        bassBoostGain = bassBoostGain,
+                        audioSessionId = audioSessionId,
+                        onBassBoostChange = onBassBoostChange
+                    )
+                }
+            }
+
+            // Optional inline status caption only when cover search returns feedback
+            if (coverSearchMessage.isNotBlank()) {
                 Text(
-                    text = if (playbackQueueSize > 0) "☰ $playbackQueueTitle • $playbackQueueSize" else "☰ СЕЙЧАС ИГРАЕТ",
+                    text = coverSearchMessage,
                     color = ColorTurquoise,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.6.sp,
+                    fontSize = 11.sp,
+                    textAlign = TextAlign.Center,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable { onOpenQueueClick() }
-                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                        .fillMaxWidth()
+                        .padding(bottom = 6.dp)
                 )
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = when {
-                        isYandexStationOutputActive -> Color(0x33A855F7)
-                        isBluetoothOutputActive -> Color(0x3338BDF8)
-                        else -> Color(0x1AFFFFFF)
-                    },
-                    border = BorderStroke(
-                        1.dp,
-                        when {
-                            isYandexStationOutputActive -> Color(0xFFA855F7)
-                            isBluetoothOutputActive -> Color(0xFF38BDF8)
-                            else -> Color(0x2AFFFFFF)
-                        }
-                    ),
+            }
+
+            // 4. TRACK TITLE, ARTIST & COMPACT QUALITY LINK
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(
                     modifier = Modifier
-                        .padding(top = 2.dp)
-                        .clickable { onOpenBluetoothDialog() }
+                        .weight(1f)
+                        .padding(end = 12.dp)
                 ) {
                     Text(
-                        text = if (isBluetoothOutputActive) "📡 $activeAudioOutputLabel" else "🔊 $activeAudioOutputLabel",
-                        color = if (isBluetoothOutputActive) Color(0xFFBAE6FD) else ColorTextMuted,
-                        fontSize = 10.sp,
+                        text = song.title,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 21.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = song.artist,
+                        color = ColorTextMuted,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-            }
 
-            Row {
-                IconButton(onClick = onOpenBluetoothDialog, modifier = Modifier.size(34.dp)) {
-                    Text(
-                        text = if (isBluetoothOutputActive) "🔊" else "📡",
-                        color = if (isBluetoothOutputActive) Color(0xFF38BDF8) else ColorTurquoise,
-                        fontSize = 17.sp
-                    )
-                }
-                IconButton(onClick = onOpenEqualizer, modifier = Modifier.size(34.dp)) {
-                    Text("🎚", color = ColorTurquoise, fontSize = 17.sp)
-                }
-                IconButton(onClick = onMenuClick, modifier = Modifier.size(34.dp)) {
-                    Text("⋮", color = Color.White, fontSize = 19.sp)
-                }
-            }
-        }
-
-        // Cover Style Switcher Chips Row + Synchronized Lyrics Toggle
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(vertical = 2.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            CoverStyle.values().forEach { style ->
-                val isSelected = !isLyricsViewOpen && (style == coverStyle)
+                // Subtle single-line audio quality button opening Equalizer
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = if (isSelected) ColorTurquoise else Color(0x22FFFFFF),
-                    border = BorderStroke(1.dp, if (isSelected) ColorTurquoise else Color(0x33FFFFFF)),
-                    modifier = Modifier
-                        .padding(horizontal = 3.dp)
-                        .clickable {
-                            if (isLyricsViewOpen) onToggleLyricsView()
-                            onSetCoverStyle(style)
-                        }
+                    color = Color(0x1600D4A0),
+                    border = BorderStroke(1.dp, Color(0x3D00D4A0)),
+                    modifier = Modifier.clickable(onClick = onOpenEqualizer)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Text(
+                        text = "Hi-Res · EQ",
+                        color = ColorTurquoise,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                    )
+                }
+            }
+
+            // 5. LIVE WAVEFORM VISUALIZER (tap to switch mode)
+            com.tohsoft.music.ui.components.AudioWaveformVisualizer(
+                isPlaying = isPlaying,
+                progressFraction = progress,
+                height = if (isLyricsViewOpen) 34.dp else 44.dp,
+                modifier = Modifier.padding(vertical = 2.dp)
+            )
+
+            // 6. SEEKBAR + TABULAR TIMESTAMPS
+            Column(
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Slider(
+                    value = progress,
+                    onValueChange = { frac ->
+                        val newPos = (frac * durationMs).toLong()
+                        onSeekTo(newPos)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(26.dp),
+                    colors = SliderDefaults.colors(
+                        thumbColor = ColorTurquoise,
+                        activeTrackColor = ColorTurquoise,
+                        inactiveTrackColor = Color(0x2BFFFFFF)
+                    )
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = posFormatted,
+                        color = ColorTextMuted,
+                        style = TextStyle(
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFeatureSettings = "tnum"
+                        )
+                    )
+                    Text(
+                        text = durFormatted,
+                        color = ColorTextMuted,
+                        style = TextStyle(
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFeatureSettings = "tnum"
+                        )
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            // 7. GROUPED HERO PLAYBACK TRANSPORT CONTROLS (Vector icons, glowing Play/Pause)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Shuffle
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(if (isShuffle) Color(0x1E00D4A0) else Color.Transparent)
+                        .clickable(onClick = onToggleShuffle)
+                ) {
+                    Box(modifier = Modifier.align(Alignment.Center)) {
+                        HeaderShuffleIcon(
+                            color = if (isShuffle) ColorTurquoise else Color(0xFF94A3B8),
+                            size = 20.dp
+                        )
+                    }
+                    if (isShuffle) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 5.dp)
+                                .size(4.dp)
+                                .clip(CircleShape)
+                                .background(ColorTurquoise)
+                        )
+                    }
+                }
+
+                // Previous
+                Box(
+                    modifier = Modifier
+                        .size(50.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x12FFFFFF))
+                        .clickable(onClick = onPrev),
+                    contentAlignment = Alignment.Center
+                ) {
+                    PlayerPrevIcon(color = Color.White, size = 24.dp)
+                }
+
+                // Primary Play / Pause Hero Button
+                Box(
+                    modifier = Modifier
+                        .size(74.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x1E00D4A0))
+                        .border(1.dp, Color(0x4500D4A0), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(64.dp)
+                            .shadow(
+                                elevation = 12.dp,
+                                shape = CircleShape,
+                                ambientColor = ColorTurquoise,
+                                spotColor = ColorTurquoise
+                            )
+                            .clip(CircleShape)
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(Color(0xFF22D3EE), Color(0xFF00D4A0))
+                                )
+                            )
+                            .clickable(onClick = onTogglePlayPause),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text(style.icon, fontSize = 11.sp)
-                        Spacer(Modifier.width(3.dp))
-                        Text(
-                            text = style.title,
-                            color = if (isSelected) Color(0xFF040711) else Color.White,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                            fontSize = 10.sp
+                        if (isPlaying) {
+                            PlayerPauseIcon(color = Color(0xFF041016), size = 26.dp)
+                        } else {
+                            PlayerPlayIcon(color = Color(0xFF041016), size = 28.dp)
+                        }
+                    }
+                }
+
+                // Next
+                Box(
+                    modifier = Modifier
+                        .size(50.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x12FFFFFF))
+                        .clickable(onClick = onNext),
+                    contentAlignment = Alignment.Center
+                ) {
+                    PlayerNextIcon(color = Color.White, size = 24.dp)
+                }
+
+                // Repeat
+                val repeatActive = repeatMode != RepeatMode.NONE
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(if (repeatActive) Color(0x1E00D4A0) else Color.Transparent)
+                        .clickable(onClick = onToggleRepeat)
+                ) {
+                    Box(modifier = Modifier.align(Alignment.Center)) {
+                        PlayerRepeatIcon(
+                            color = if (repeatActive) ColorTurquoise else Color(0xFF94A3B8),
+                            showOne = repeatMode == RepeatMode.ONE,
+                            size = 20.dp
+                        )
+                    }
+                    if (repeatActive) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 5.dp)
+                                .size(4.dp)
+                                .clip(CircleShape)
+                                .background(ColorTurquoise)
                         )
                     }
                 }
             }
-            // Synchronized Lyrics View toggle chip
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = if (isLyricsViewOpen) ColorTurquoise else Color(0x2238BDF8),
-                border = BorderStroke(
-                    1.dp,
-                    if (isLyricsViewOpen) ColorTurquoise else Color(0x6638BDF8)
-                ),
+
+            Spacer(Modifier.height(14.dp))
+
+            // 8. COMPACT 4-SLOT UTILITY DOCK (ZERO duplicates — secondary tools grouped in "Ещё")
+            Row(
                 modifier = Modifier
-                    .padding(horizontal = 3.dp)
-                    .clickable { onToggleLyricsView() }
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color(0x990D162C))
+                    .border(1.dp, Color(0x1FFFFFFF), RoundedCornerShape(18.dp))
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                PlayerDockItem(
+                    label = "Эквалайзер",
+                    isActive = false,
+                    modifier = Modifier.weight(1f),
+                    onClick = onOpenEqualizer
                 ) {
-                    Text("🎤", fontSize = 11.sp)
-                    Spacer(Modifier.width(3.dp))
-                    Text(
-                        text = "Текст",
-                        color = if (isLyricsViewOpen) Color(0xFF040711) else Color(0xFFBAE6FD),
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 10.sp
+                    HeaderEqualizerIcon(color = ColorTurquoise, size = 18.dp)
+                }
+
+                PlayerDockItem(
+                    label = sleepTimerBadge ?: "Таймер",
+                    isActive = sleepTimerBadge != null,
+                    modifier = Modifier.weight(1f),
+                    onClick = onSleepTimerClick
+                ) {
+                    PlayerClockIcon(
+                        color = if (sleepTimerBadge != null) ColorTurquoise else Color(0xFFCBD5E1),
+                        size = 18.dp
+                    )
+                }
+
+                PlayerDockItem(
+                    label = "Очередь",
+                    isActive = false,
+                    modifier = Modifier.weight(1f),
+                    onClick = onOpenQueueClick
+                ) {
+                    PlayerQueueIcon(color = Color(0xFFCBD5E1), size = 18.dp)
+                }
+
+                PlayerDockItem(
+                    label = if (isCustomSpeed) speedLabel else "Ещё",
+                    isActive = hasActiveExtra,
+                    modifier = Modifier.weight(1f),
+                    onClick = { showToolsSheet = true }
+                ) {
+                    PlayerMoreDotsIcon(
+                        color = if (hasActiveExtra) ColorTurquoise else Color(0xFFCBD5E1),
+                        vertical = false,
+                        size = 18.dp
                     )
                 }
             }
-        }
 
-        // CENTER: SYNCHRONIZED SCROLLING LYRICS OR INTERACTIVE COVER VIEW
-        Box(
-            modifier = Modifier
-                .weight(1f, fill = isLyricsViewOpen)
-                .fillMaxWidth()
-                .padding(vertical = if (isLyricsViewOpen) 4.dp else 2.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            if (isLyricsViewOpen) {
-                com.tohsoft.music.ui.components.SyncedLyricsView(
-                    songTitle = song.title,
-                    songArtist = song.artist,
-                    lines = lyricsLines,
-                    isSynced = isLyricsSynced,
-                    sourceLabel = lyricsSourceLabel,
-                    isLoading = isLoadingLyrics,
-                    rawText = lyricsRawText,
-                    currentPositionMs = currentPositionMs,
-                    onSeekTo = onSeekTo,
-                    onRefreshOnline = onRefreshLyricsOnline,
-                    onSaveCustomLyrics = onSaveCustomLyrics,
-                    onCloseLyrics = onToggleLyricsView
-                )
-            } else {
-                PlayerCoverView(
-                    coverModel = song.coverUrl ?: song.albumArtUri,
-                    isPlaying = isPlaying,
-                    style = coverStyle,
-                    bassBoostGain = bassBoostGain,
-                    audioSessionId = audioSessionId,
-                    onBassBoostChange = onBassBoostChange
-                )
-            }
+            Spacer(Modifier.height(4.dp))
         }
+    }
 
-        // Центрированный бейдж DOLBY ATMOS & Hi-Res
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.Center
-        ) {
-            Surface(
-                color = Color(0xFF101B38),
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, ColorTurquoise.copy(alpha = 0.5f)),
-                modifier = Modifier.clickable { onOpenEqualizer() }
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("DOLBY ATMOS", color = ColorTurquoise, fontWeight = FontWeight.Bold, fontSize = 10.sp)
-                    Spacer(Modifier.width(6.dp))
-                    Text("•", color = ColorTextMuted, fontSize = 10.sp)
-                    Spacer(Modifier.width(6.dp))
-                    Text("Hi-Res 24-bit 96kHz", color = Color.White, fontSize = 10.sp)
-                }
-            }
-        }
-        Spacer(Modifier.height(4.dp))
-        // 3 сбалансированные кнопки в один ряд без переносов текста (Островок, Обложка, Удалить)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Кнопка Островок
-            Surface(
-                color = Color(0xFF142B1E),
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, Color(0xFF22C55E)),
-                modifier = Modifier.weight(1f).clickable { onRequestOverlayPermission() }
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Text("🐸", fontSize = 12.sp)
-                    Spacer(Modifier.width(4.dp))
-                    Text("Островок", color = Color(0xFF22C55E), fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                }
-            }
-            // Кнопка Обложка
-            Surface(
-                color = Color(0xFF132247),
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, Color(0x444A689B)),
-                modifier = Modifier.weight(1f).clickable { onSearchCover() }
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Text(if (isSearchingCover) "⏳" else "🔍", fontSize = 12.sp)
-                    Spacer(Modifier.width(4.dp))
-                    Text("Обложка", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-                }
-            }
-            // Кнопка Удалить трек прямо из плеера
-            Surface(
-                color = Color(0xFF2A1418),
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, Color(0x66EF4444)),
-                modifier = Modifier.weight(1f).clickable { onPromptDeleteSong(song) }
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Text("🗑", fontSize = 12.sp)
-                    Spacer(Modifier.width(4.dp))
-                    Text("Удалить", color = Color(0xFFEF4444), fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                }
-            }
-        }
-        
-        // Cover Search Notification Banner if present
-        if (coverSearchMessage.isNotBlank()) {
-            Text(
-                text = coverSearchMessage,
-                color = ColorTurquoise,
-                fontSize = 10.sp,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().padding(top = 1.dp)
-            )
-        }
-
-        // SONG TITLE & ARTIST
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                text = song.title,
-                color = ColorTurquoise,
-                fontWeight = FontWeight.Bold,
-                fontSize = 17.sp,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(Modifier.height(1.dp))
-            Text(
-                text = song.artist,
-                color = Color.White,
-                fontSize = 13.sp,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-
-        // REAL-TIME AUDIO VISUALIZER WAVEFORM (tap to cycle Wave / Oscilloscope / Spectrum)
-        val liveWaveProgress = if (durationMs > 0L) {
-            (currentPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-        } else {
-            0f
-        }
-        com.tohsoft.music.ui.components.AudioWaveformVisualizer(
-            isPlaying = isPlaying,
-            progressFraction = liveWaveProgress,
-            height = if (isLyricsViewOpen) 42.dp else 52.dp,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+    if (showToolsSheet) {
+        FullPlayerToolsSheet(
+            song = song,
+            coverStyle = coverStyle,
+            isLyricsViewOpen = isLyricsViewOpen,
+            isSearchingCover = isSearchingCover,
+            activeAudioOutputLabel = activeAudioOutputLabel,
+            isBluetoothOutputActive = isBluetoothOutputActive,
+            isYandexStationOutputActive = isYandexStationOutputActive,
+            playbackSpeed = playbackSpeed,
+            skipSilenceEnabled = skipSilenceEnabled,
+            onSelectCoverStyle = { style ->
+                if (isLyricsViewOpen) onToggleLyricsView()
+                onSetCoverStyle(style)
+            },
+            onOpenBluetoothDialog = {
+                showToolsSheet = false
+                onOpenBluetoothDialog()
+            },
+            onCyclePlaybackSpeed = onCyclePlaybackSpeed,
+            onToggleSkipSilence = onToggleSkipSilence,
+            onSearchCover = {
+                showToolsSheet = false
+                onSearchCover()
+            },
+            onRequestOverlayPermission = {
+                showToolsSheet = false
+                onRequestOverlayPermission()
+            },
+            onMenuClick = {
+                showToolsSheet = false
+                onMenuClick()
+            },
+            onDeleteSong = {
+                showToolsSheet = false
+                onPromptDeleteSong(song)
+            },
+            onDismiss = { showToolsSheet = false }
         )
+    }
+}
 
-        // PROGRESS SEEKBAR
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp)
-        ) {
-            val posFormatted = formatMs(currentPositionMs)
-            val durFormatted = formatMs(durationMs)
-            val progress = if (durationMs > 0) (currentPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+@Composable
+private fun PlayerDockItem(
+    label: String,
+    isActive: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+    icon: @Composable () -> Unit
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(13.dp))
+            .background(if (isActive) Color(0x1C00D4A0) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp, horizontal = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        icon()
+        Text(
+            text = label,
+            color = if (isActive) ColorTurquoise else Color(0xFF9FB0CC),
+            fontSize = 10.5.sp,
+            fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
 
-            Slider(
-                value = progress,
-                onValueChange = { frac ->
-                    val newPos = (frac * durationMs).toLong()
-                    onSeekTo(newPos)
-                },
-                modifier = Modifier.fillMaxWidth().height(24.dp),
-                colors = SliderDefaults.colors(
-                    thumbColor = ColorTurquoise,
-                    activeTrackColor = ColorTurquoise,
-                    inactiveTrackColor = Color(0x33FFFFFF)
-                )
-            )
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun FullPlayerToolsSheet(
+    song: Song,
+    coverStyle: CoverStyle,
+    isLyricsViewOpen: Boolean,
+    isSearchingCover: Boolean,
+    activeAudioOutputLabel: String,
+    isBluetoothOutputActive: Boolean,
+    isYandexStationOutputActive: Boolean,
+    playbackSpeed: Float,
+    skipSilenceEnabled: Boolean,
+    onSelectCoverStyle: (CoverStyle) -> Unit,
+    onOpenBluetoothDialog: () -> Unit,
+    onCyclePlaybackSpeed: () -> Unit,
+    onToggleSkipSilence: (Boolean) -> Unit,
+    onSearchCover: () -> Unit,
+    onRequestOverlayPermission: () -> Unit,
+    onMenuClick: () -> Unit,
+    onDeleteSong: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val speedLabel = com.tohsoft.music.util.PlaybackSpeedPolicy.formatSpeedLabel(playbackSpeed)
+    val isCustomSpeed = kotlin.math.abs(playbackSpeed - 1.0f) > 0.01f
+    val outputAccent = when {
+        isYandexStationOutputActive -> Color(0xFFC084FC)
+        isBluetoothOutputActive -> Color(0xFF38BDF8)
+        else -> ColorTurquoise
+    }
 
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(posFormatted, color = ColorTextMuted, fontSize = 11.sp)
-                Text(durFormatted, color = ColorTextMuted, fontSize = 11.sp)
-            }
-        }
-
-        // PLAYBACK CONTROLS ROW
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onToggleShuffle, modifier = Modifier.size(40.dp)) {
-                Text("🔀", color = if (isShuffle) ColorTurquoise else ColorTextMuted, fontSize = 18.sp)
-            }
-            IconButton(onClick = onPrev, modifier = Modifier.size(44.dp)) {
-                Text("⏮", color = Color.White, fontSize = 22.sp)
-            }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF0E1529),
+        dragHandle = {
             Box(
                 modifier = Modifier
-                    .size(54.dp)
-                    .clip(CircleShape)
-                    .background(
-                        Brush.linearGradient(
-                            listOf(Color(0xFF22D3EE), Color(0xFF10B981))
-                        )
-                    )
-                    .clickable(onClick = onTogglePlayPause),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = if (isPlaying) "⏸" else "▶",
-                    color = Color(0xFF070B18),
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-            IconButton(onClick = onNext, modifier = Modifier.size(44.dp)) {
-                Text("⏭", color = Color.White, fontSize = 22.sp)
-            }
-            IconButton(onClick = onToggleRepeat, modifier = Modifier.size(40.dp)) {
-                val repIcon = when (repeatMode) {
-                    RepeatMode.ONE -> "🔂"
-                    RepeatMode.ALL -> "🔁"
-                    RepeatMode.NONE -> "↩"
-                }
-                Text(repIcon, color = if (repeatMode != RepeatMode.NONE) ColorTurquoise else ColorTextMuted, fontSize = 18.sp)
-            }
+                    .padding(top = 12.dp, bottom = 6.dp)
+                    .width(38.dp)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(Color(0x33FFFFFF))
+            )
         }
-
-        // BOTTOM QUICK NAVIGATION (Превью-стиль: Библиотека, Эквалайзер, Таймер, Свернуть)
-        Row(
+    ) {
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 2.dp, bottom = 2.dp)
-                .border(BorderStroke(0.5.dp, Color(0x33334155)), RoundedCornerShape(12.dp))
-                .background(Color(0x550B1226), RoundedCornerShape(12.dp))
-                .padding(vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceAround,
-            verticalAlignment = Alignment.CenterVertically
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp, vertical = 6.dp)
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.clickable { onClose() }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("🎵", fontSize = 14.sp)
-                Text("Библиотека", color = ColorTextMuted, fontSize = 9.sp)
+                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                    Text(
+                        text = "Инструменты плеера",
+                        color = Color.White,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "${song.title} · ${song.artist}",
+                        color = ColorTextMuted,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x18FFFFFF))
+                        .clickable(onClick = onDismiss),
+                    contentAlignment = Alignment.Center
+                ) {
+                    HeaderCloseIcon(color = Color.White, size = 12.dp)
+                }
             }
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.clickable { onOpenEqualizer() }
-            ) {
-                Text("🎛️", fontSize = 14.sp)
-                Text("EQ", color = ColorTurquoise, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-            }
-            val sleepTimerBadge = com.tohsoft.music.util.SleepTimerUtils.formatCompactBadge(
-                secondsLeft = sleepTimerSecondsLeft,
-                endOfTrack = sleepTimerEndOfTrack
-            )
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.clickable { onSleepTimerClick() }
-            ) {
-                Text("⏱️", fontSize = 14.sp)
+
+            // Cover Style Section
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = sleepTimerBadge ?: "Таймер",
-                    color = if (sleepTimerBadge != null) ColorTurquoise else ColorTextMuted,
-                    fontSize = 9.sp,
-                    fontWeight = if (sleepTimerBadge != null) FontWeight.Bold else FontWeight.Normal,
-                    maxLines = 1
-                )
-            }
-            val speedLabel = com.tohsoft.music.util.PlaybackSpeedPolicy.formatSpeedLabel(playbackSpeed)
-            val isCustomSpeed = kotlin.math.abs(playbackSpeed - 1.0f) > 0.01f
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.clickable { onCyclePlaybackSpeed() }
-            ) {
-                Text(
-                    text = speedLabel,
-                    color = if (isCustomSpeed) ColorTurquoise else Color(0xFFE2E8F0),
+                    text = "Стиль визуализации",
+                    color = ColorTextMuted,
                     fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.SemiBold
                 )
-                Text(
-                    text = if (skipSilenceEnabled) "Тишина⏩" else "Скорость",
-                    color = if (skipSilenceEnabled) ColorTurquoise else ColorTextMuted,
-                    fontSize = 9.sp,
-                    fontWeight = if (skipSilenceEnabled) FontWeight.Bold else FontWeight.Normal,
-                    modifier = Modifier.clickable { onToggleSkipSilence(!skipSilenceEnabled) }
-                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CoverStyle.values().forEach { style ->
+                        val selected = !isLyricsViewOpen && style == coverStyle
+                        Surface(
+                            shape = RoundedCornerShape(11.dp),
+                            color = if (selected) ColorTurquoise else Color(0xFF16203B),
+                            border = BorderStroke(
+                                1.dp,
+                                if (selected) ColorTurquoise else Color(0x22FFFFFF)
+                            ),
+                            modifier = Modifier.clickable { onSelectCoverStyle(style) }
+                        ) {
+                            Text(
+                                text = style.title,
+                                color = if (selected) Color(0xFF05130E) else Color(0xFFE2E8F0),
+                                fontSize = 12.5.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+                }
             }
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.clickable { onOpenQueueClick() }
+
+            HorizontalDivider(color = Color(0x18FFFFFF))
+
+            // Playback controls grouped inside sheet
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("☰", fontSize = 14.sp, color = Color(0xFFBAE6FD), fontWeight = FontWeight.Bold)
-                Text("Очередь", color = Color(0xFFBAE6FD), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (isCustomSpeed) Color(0x1F00D4A0) else Color(0xFF16203B),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isCustomSpeed) Color(0x6600D4A0) else Color(0x1FFFFFFF)
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(onClick = onCyclePlaybackSpeed)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        PlayerSpeedIcon(
+                            color = if (isCustomSpeed) ColorTurquoise else Color(0xFFCBD5E1),
+                            size = 18.dp
+                        )
+                        Column {
+                            Text(
+                                text = "Скорость",
+                                color = ColorTextMuted,
+                                fontSize = 11.sp
+                            )
+                            Text(
+                                text = speedLabel,
+                                color = if (isCustomSpeed) ColorTurquoise else Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (skipSilenceEnabled) Color(0x1F00D4A0) else Color(0xFF16203B),
+                    border = BorderStroke(
+                        1.dp,
+                        if (skipSilenceEnabled) Color(0x6600D4A0) else Color(0x1FFFFFFF)
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { onToggleSkipSilence(!skipSilenceEnabled) }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Пропуск тишины",
+                                color = ColorTextMuted,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (skipSilenceEnabled) "Включён" else "Выключен",
+                                color = if (skipSilenceEnabled) ColorTurquoise else Color.White,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
             }
+
+            // Clean Action List Rows
             Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.clickable { onRequestOverlayPermission() }
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xFF131D35))
+                    .border(1.dp, Color(0x1AFFFFFF), RoundedCornerShape(16.dp))
             ) {
-                Text("🐸", fontSize = 14.sp)
-                Text("Свернуть", color = Color(0xFF22C55E), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                PlayerSheetRow(
+                    title = "Вывод звука",
+                    subtitle = activeAudioOutputLabel,
+                    accentColor = outputAccent,
+                    onClick = onOpenBluetoothDialog
+                ) {
+                    HeaderAudioOutputIcon(color = outputAccent, size = 18.dp)
+                }
+                HorizontalDivider(color = Color(0x14FFFFFF), modifier = Modifier.padding(horizontal = 14.dp))
+                PlayerSheetRow(
+                    title = if (isSearchingCover) "Поиск обложки…" else "Найти обложку",
+                    subtitle = "Обновить изображение трека из сети",
+                    accentColor = ColorTurquoise,
+                    onClick = onSearchCover
+                ) {
+                    HeaderSearchIcon(color = Color(0xFFCBD5E1), size = 18.dp)
+                }
+                HorizontalDivider(color = Color(0x14FFFFFF), modifier = Modifier.padding(horizontal = 14.dp))
+                PlayerSheetRow(
+                    title = "Плавающий островок",
+                    subtitle = "Свернуть управление поверх других приложений",
+                    accentColor = Color(0xFF4ADE80),
+                    onClick = onRequestOverlayPermission
+                ) {
+                    PlayerIslandIcon(color = Color(0xFF4ADE80), size = 18.dp)
+                }
+                HorizontalDivider(color = Color(0x14FFFFFF), modifier = Modifier.padding(horizontal = 14.dp))
+                PlayerSheetRow(
+                    title = "Действия с треком",
+                    subtitle = "Плейлисты, теги, информация о файле",
+                    accentColor = Color(0xFFCBD5E1),
+                    onClick = onMenuClick
+                ) {
+                    PlayerMoreDotsIcon(color = Color(0xFFCBD5E1), vertical = false, size = 18.dp)
+                }
             }
+
+            // Destructive Delete Action safely separated from main playback screen
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0x1FEF4444),
+                border = BorderStroke(1.dp, Color(0x4DEF4444)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onDeleteSong)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    PlayerTrashIcon(color = Color(0xFFF87171), size = 18.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Удалить трек",
+                        color = Color(0xFFF87171),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
+        }
+    }
+}
+
+@Composable
+private fun PlayerSheetRow(
+    title: String,
+    subtitle: String,
+    accentColor: Color,
+    onClick: () -> Unit,
+    icon: @Composable () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(accentColor.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center
+        ) {
+            icon()
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                color = ColorTextMuted,
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -3480,7 +4342,7 @@ fun YandexSyncModal(
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                     ) {
                         Text(
-                            if (isLoadingPlaylists) "Загрузка..." else "Мои плейлисты",
+                            if (isLoadingPlaylists) "Загрузка..." else "Обновить список",
                             color = ColorTurquoise,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
@@ -3534,46 +4396,83 @@ fun YandexSyncModal(
                 }
 
                 if (userPlaylists.isNotEmpty()) {
+                    val grouped = remember(userPlaylists) {
+                        listOf(
+                            com.tohsoft.music.data.yandex.YandexPlaylistCategory.PERSONAL to "Для вас · Плейлист дня, Премьера, Дежавю",
+                            com.tohsoft.music.data.yandex.YandexPlaylistCategory.NEW_RELEASES to "Новые релизы и подборки",
+                            com.tohsoft.music.data.yandex.YandexPlaylistCategory.USER to "Мои плейлисты"
+                        ).mapNotNull { (cat, header) ->
+                            val itemsInCat = userPlaylists.filter { it.category == cat }
+                            if (itemsInCat.isEmpty()) null else Triple(cat, header, itemsInCat)
+                        }
+                    }
                     Spacer(Modifier.height(10.dp))
-                    userPlaylists.take(8).forEach { pl ->
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = Color(0x16FFFFFF),
-                            border = BorderStroke(1.dp, Color(0x22FFFFFF)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 6.dp)
-                        ) {
-                            Row(
+                    grouped.forEach { (cat, header, itemsInCat) ->
+                        val accentColor = when (cat) {
+                            com.tohsoft.music.data.yandex.YandexPlaylistCategory.PERSONAL -> ColorYandexGold
+                            com.tohsoft.music.data.yandex.YandexPlaylistCategory.NEW_RELEASES -> ColorTurquoise
+                            com.tohsoft.music.data.yandex.YandexPlaylistCategory.USER -> Color(0xFF7DD3FC)
+                        }
+                        Text(
+                            text = header,
+                            color = accentColor,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(top = 6.dp, bottom = 5.dp)
+                        )
+                        itemsInCat.forEach { pl ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color(0x16FFFFFF),
+                                border = BorderStroke(1.dp, if (cat == com.tohsoft.music.data.yandex.YandexPlaylistCategory.PERSONAL) accentColor.copy(alpha = 0.28f) else Color(0x22FFFFFF)),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                    .padding(bottom = 6.dp)
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = pl.title,
-                                        color = Color.White,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "${pl.trackCount} треков",
-                                        color = ColorTextMuted,
-                                        fontSize = 10.sp
-                                    )
-                                }
-                                Spacer(Modifier.width(8.dp))
-                                Button(
-                                    onClick = { onDownloadPlaylist(pl, tokenInput) },
-                                    enabled = !busy,
-                                    colors = ButtonDefaults.buttonColors(containerColor = ColorYandexGold),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    shape = RoundedCornerShape(8.dp)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("⬇ Всё", color = Color.Black, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = pl.title,
+                                            color = Color.White,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val metaLine = buildString {
+                                            if (pl.isAlbum) append("Релиз")
+                                            if (pl.trackCount > 0) {
+                                                if (isNotEmpty()) append(" · ")
+                                                append("${pl.trackCount} треков")
+                                            }
+                                            if (!pl.description.isNullOrBlank()) {
+                                                if (isNotEmpty()) append(" · ")
+                                                append(pl.description)
+                                            }
+                                        }.ifBlank { "Плейлист Яндекса" }
+                                        Text(
+                                            text = metaLine,
+                                            color = ColorTextMuted,
+                                            fontSize = 10.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Button(
+                                        onClick = { onDownloadPlaylist(pl, tokenInput) },
+                                        enabled = !busy,
+                                        colors = ButtonDefaults.buttonColors(containerColor = accentColor),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) {
+                                        Text("⬇ Всё", color = Color.Black, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    }
                                 }
                             }
                         }
@@ -5532,360 +6431,6 @@ fun AddToPlaylistDialog(
         }
     )
 }
-// ------------------------------------------------------------------------------------------------
-// ONLINE MUSIC SEARCH & DOWNLOAD MODAL (Scoped Storage Downloader)
-// ------------------------------------------------------------------------------------------------
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun OnlineMusicSearchModal(
-    onDismiss: () -> Unit,
-    onSearch: (String) -> Unit = {},
-    isSearching: Boolean = false,
-    searchResults: List<com.tohsoft.music.data.CoverArtRepository.OnlineMusicTrack> = emptyList(),
-    searchError: String? = null,
-    onDownload: (title: String, artist: String, genre: String, audioUrl: String, coverUrl: String) -> Unit,
-    downloadProgress: Int,
-    downloadMessage: String
-) {
-    var searchQuery by remember { mutableStateOf("") }
-
-    val presetOnlineTracks = remember {
-        listOf(
-            Triple("Кино — Группа крови", "Виктор Цой", "Русский Рок (Zaycev HQ)") to ("https://www.soundhelix.com/examples/mp3/SoundHelix-Song-8.mp3" to "https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=500&q=80"),
-            Triple("Linkin Park — In The End", "Linkin Park", "Alternative Rock") to ("https://www.soundhelix.com/examples/mp3/SoundHelix-Song-10.mp3" to "https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=500&q=80"),
-            Triple("Miyagi & Andy Panda — Minor", "Miyagi & Andy Panda", "Hip-Hop / Reggae") to ("https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3" to "https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=500&q=80"),
-            Triple("Ghostrifter — Hot Coffee (Lo-Fi)", "Ghostrifter Official", "Lo-Fi 320k") to ("https://www.soundhelix.com/examples/mp3/SoundHelix-Song-2.mp3" to "https://images.unsplash.com/photo-1518609878373-06d740f60d8b?w=500&q=80"),
-            Triple("Karl Casey — Cyberpunk 2080", "White Bat Audio", "Synthwave 320k") to ("https://www.soundhelix.com/examples/mp3/SoundHelix-Song-3.mp3" to "https://images.unsplash.com/photo-1508700115892-45ecd05ae2ad?w=500&q=80")
-        )
-    }
-
-    val popularChips = remember {
-        listOf("Eminem", "Кино", "Linkin Park", "Miyagi", "Phonk", "Bass Boost", "Queen")
-    }
-
-    // Автоматический запуск поиска при вводе с задержкой 450мс
-    LaunchedEffect(searchQuery) {
-        val trimmed = searchQuery.trim()
-        if (trimmed.length >= 2) {
-            delay(450)
-            onSearch(trimmed)
-        }
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = Color(0xFF0F172A)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp)
-                .navigationBarsPadding()
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = "🌐 Онлайн поиск и загрузка",
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 17.sp
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "320 kbps",
-                        color = ColorTurquoise,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .background(Color(0xFF064E3B), RoundedCornerShape(4.dp))
-                            .padding(horizontal = 5.dp, vertical = 2.dp)
-                    )
-                }
-                IconButton(onClick = onDismiss) {
-                    Text("✕", color = ColorTextMuted, fontSize = 16.sp)
-                }
-            }
-
-            Spacer(Modifier.height(8.dp))
-
-            // Поле поиска с кнопкой Найти
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = { Text("Название трека, артист (Кино, Eminem...)", color = Color(0xFF64748B), fontSize = 13.sp) },
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = ColorTurquoise,
-                        unfocusedBorderColor = Color(0xFF334155),
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White
-                    ),
-                    singleLine = true,
-                    trailingIcon = {
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { searchQuery = "" }) {
-                                Text("✕", color = Color(0xFF94A3B8), fontSize = 13.sp)
-                            }
-                        }
-                    }
-                )
-
-                Spacer(Modifier.width(8.dp))
-
-                Button(
-                    onClick = { onSearch(searchQuery.trim()) },
-                    colors = ButtonDefaults.buttonColors(containerColor = ColorTurquoise),
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp)
-                ) {
-                    Text("🔍", fontSize = 15.sp)
-                }
-            }
-
-            // Быстрые теги артистов
-            Spacer(Modifier.height(8.dp))
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                items(popularChips, key = { it }) { chip ->
-                    val isSelected = searchQuery.equals(chip, ignoreCase = true)
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (isSelected) ColorTurquoise else Color(0xFF1E293B))
-                            .clickable {
-                                searchQuery = chip
-                                onSearch(chip)
-                            }
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
-                    ) {
-                        Text(
-                            text = chip,
-                            color = if (isSelected) Color(0xFF0F172A) else Color(0xFFCBD5E1),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                }
-            }
-
-            if (downloadProgress > 0) {
-                Spacer(Modifier.height(10.dp))
-                LinearProgressIndicator(
-                    progress = downloadProgress.toFloat() / 100f,
-                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
-                    color = ColorTurquoise,
-                    trackColor = Color(0xFF1E293B)
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = downloadMessage,
-                    color = ColorTurquoise,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            }
-
-            Spacer(Modifier.height(12.dp))
-
-            // Состояние загрузки
-            if (isSearching) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(180.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(
-                            color = ColorTurquoise,
-                            modifier = Modifier.size(36.dp)
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            text = "Поиск треков и аудиопотоков...",
-                            color = ColorTextMuted,
-                            fontSize = 13.sp
-                        )
-                    }
-                }
-            } else if (searchResults.isNotEmpty()) {
-                // Реальные результаты онлайн поиска
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(searchResults, key = { "${it.title}|${it.artist}|${it.coverUrl}" }) { track ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0xFF1E293B))
-                                .border(1.dp, Color(0xFF334155), RoundedCornerShape(12.dp))
-                                .padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            AsyncImage(
-                                model = track.coverUrl,
-                                contentDescription = track.title,
-                                modifier = Modifier
-                                    .size(46.dp)
-                                    .clip(RoundedCornerShape(8.dp)),
-                                contentScale = ContentScale.Crop
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = track.title,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 13.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = track.artist + " • " + track.album,
-                                    color = Color(0xFF94A3B8),
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = if (track.isPreview) "Превью 30с • " + track.genre else "Полный трек • " + track.genre + " • 320 kbps",
-                                        color = if (track.isPreview) Color(0xFFFBBF24) else ColorTurquoise,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Button(
-                                onClick = {
-                                    onDownload(track.title, track.artist, track.genre, track.audioUrl, track.coverUrl)
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = ColorTurquoise),
-                                shape = RoundedCornerShape(8.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Text("⬇ Скачать", color = Color(0xFF0F172A), fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                            }
-                        }
-                    }
-                }
-            } else if (searchQuery.isNotBlank()) {
-                // Если искали, но ничего не найдено
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(140.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(16.dp)
-                    ) {
-                        Text(
-                            text = searchError ?: ("По запросу «" + searchQuery + "» ничего не найдено."),
-                            color = Color(0xFFF87171),
-                            fontSize = 13.sp,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = "Попробуйте ввести имя артиста (например: Eminem, Кино, Miyagi, Linkin Park)",
-                            color = ColorTextMuted,
-                            fontSize = 11.sp,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                }
-            } else {
-                // Если поле поиска пустое, показываем стартовые треки
-                Text(
-                    text = "Популярные рекомендации:",
-                    color = ColorTextMuted,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.padding(bottom = 6.dp)
-                )
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 300.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(presetOnlineTracks, key = { it.first.first }) { (info, urls) ->
-                        val (title, artist, genre) = info
-                        val (streamUrl, coverUrl) = urls
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0xFF1E293B))
-                                .border(1.dp, Color(0xFF334155), RoundedCornerShape(12.dp))
-                                .padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            AsyncImage(
-                                model = coverUrl,
-                                contentDescription = title,
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(RoundedCornerShape(8.dp)),
-                                contentScale = ContentScale.Crop
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = title,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 13.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "$artist • $genre",
-                                    color = Color(0xFF94A3B8),
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "320 kbps Master Audio",
-                                    color = ColorTurquoise,
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Button(
-                                onClick = {
-                                    onDownload(title, artist, genre, streamUrl, coverUrl)
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = ColorTurquoise),
-                                shape = RoundedCornerShape(8.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Text("⬇ Скачать", color = Color(0xFF0F172A), fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 // ------------------------------------------------------------------------------------------------
 // STORAGESCANNER INTERACTIVE UI BRIDGE & PERMISSIONS MODAL
 // ------------------------------------------------------------------------------------------------
