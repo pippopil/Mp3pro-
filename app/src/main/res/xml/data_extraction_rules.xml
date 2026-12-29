@@ -8,6 +8,11 @@
         <exclude domain="sharedpref" path="mp3pro_sc_secure_token.xml" />
         <exclude domain="sharedpref" path="mp3pro_vk_secure_token.xml" />
         <exclude domain="sharedpref" path="__androidx_security_crypto_encrypted_prefs__.xml" />
+        <exclude domain="sharedpref" path="mp3pro_yandex_secure_token_fallback.xml" />
+        <exclude domain="sharedpref" path="mp3pro_streaming_accounts_secure_fallback.xml" />
+        <exclude domain="sharedpref" path="mp3pro_spotify_secure_token_fallback.xml" />
+        <exclude domain="sharedpref" path="mp3pro_sc_secure_token_fallback.xml" />
+        <exclude domain="sharedpref" path="mp3pro_vk_secure_token_fallback.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="mp3pro_yandex_secure_token.xml" />
@@ -17,5 +22,10 @@
         <exclude domain="sharedpref" path="mp3pro_sc_secure_token.xml" />
         <exclude domain="sharedpref" path="mp3pro_vk_secure_token.xml" />
         <exclude domain="sharedpref" path="__androidx_security_crypto_encrypted_prefs__.xml" />
+        <exclude domain="sharedpref" path="mp3pro_yandex_secure_token_fallback.xml" />
+        <exclude domain="sharedpref" path="mp3pro_streaming_accounts_secure_fallback.xml" />
+        <exclude domain="sharedpref" path="mp3pro_spotify_secure_token_fallback.xml" />
+        <exclude domain="sharedpref" path="mp3pro_sc_secure_token_fallback.xml" />
+        <exclude domain="sharedpref" path="mp3pro_vk_secure_token_fallback.xml" />
     </device-transfer>
 </data-extraction-rules>

@@ -2,10 +2,14 @@ package com.tohsoft.music.data.db
 
 import android.content.Context
 import com.tohsoft.music.data.model.Song
+import com.tohsoft.music.domain.usecase.NormalizeTrackTagsUseCase
 import org.json.JSONObject
 import java.io.File
 
-class TrackDatabase(private val context: Context) {
+class TrackDatabase(
+    private val context: Context,
+    private val normalizeTagsUseCase: NormalizeTrackTagsUseCase = NormalizeTrackTagsUseCase()
+) {
 
     private val dao: TrackDao by lazy { RoomTrackDatabase.getInstance(context).trackDao() }
     private val legacyPrefs = context.getSharedPreferences("mp3pro_track_database", Context.MODE_PRIVATE)
@@ -110,10 +114,7 @@ class TrackDatabase(private val context: Context) {
             album = album?.trim().orEmpty().ifBlank { "Альбом" },
             genre = genre?.trim().orEmpty().ifBlank { "Музыка" }
         )
-        val cleanTags = tags?.map { it.trim().removePrefix("#").lowercase() }
-            ?.filter { it.isNotBlank() }
-            ?.distinct()
-            ?: existing.tags
+        val cleanTags = if (tags != null) normalizeTagsUseCase.normalize(tags) else existing.tags
 
         dao.insertOrReplaceSync(
             existing.copy(
@@ -131,14 +132,11 @@ class TrackDatabase(private val context: Context) {
     fun syncScannedSongs(songs: List<Song>): Int {
         if (songs.isEmpty()) return 0
         val now = System.currentTimeMillis()
+        // Один пакетный SELECT вместо N+1 запросов при сканировании большой медиатеки / USB-флешки
+        val existingById = dao.getAllTracksSync().associateBy { it.trackId }
         val entities = songs.map { song ->
-            val prev = dao.getTrackByIdSync(song.id)
-            val tagSet = linkedSetOf<String>()
-            prev?.tags?.forEach { if (it.isNotBlank()) tagSet.add(it.trim().lowercase()) }
-            tagSet.add("scanned")
-            tagSet.add("local-music")
-            if (song.folder.equals("YandexMusic", ignoreCase = true)) tagSet.add("yandex-likes")
-            if (song.folder.equals("Downloaded", ignoreCase = true)) tagSet.add("downloaded")
+            val prev = existingById[song.id]
+            val mergedTags = normalizeTagsUseCase.mergeScannedTags(prev?.tags, song.folder)
 
             TrackEntity(
                 trackId = song.id,
@@ -155,7 +153,7 @@ class TrackDatabase(private val context: Context) {
                 notes = prev?.notes ?: song.customNotes,
                 playCount = prev?.playCount ?: song.playCount,
                 lastPlayedAt = prev?.lastPlayedAt ?: song.lastPlayedAt,
-                tags = tagSet.toList(),
+                tags = mergedTags,
                 updatedAt = now
             )
         }
@@ -164,14 +162,8 @@ class TrackDatabase(private val context: Context) {
     }
 
     fun getAllUniqueTags(): List<String> {
-        val set = linkedSetOf<String>()
-        dao.getAllTracksSync().forEach { entity ->
-            entity.tags.forEach { t ->
-                val clean = t.trim().lowercase()
-                if (clean.isNotBlank()) set.add(clean)
-            }
-        }
-        return set.toList().sorted()
+        val raw = dao.getAllTracksSync().flatMap { it.tags }
+        return normalizeTagsUseCase.normalize(raw).sorted()
     }
 
     fun applyRecordsToSongs(songs: List<Song>): List<Song> {

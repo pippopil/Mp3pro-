@@ -11,6 +11,7 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -400,6 +401,7 @@ fun StreamingOAuthWebViewDialog(
                             settings.allowContentAccess = false
                             settings.javaScriptCanOpenWindowsAutomatically = false
                             settings.setSupportMultipleWindows(false)
+                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                             // Убираем маркер "; wv", чтобы OAuth-страницы не блокировали встроенный браузер
                             settings.userAgentString = settings.userAgentString.replace("; wv", "")
 
@@ -443,15 +445,18 @@ fun StreamingOAuthWebViewDialog(
                                 }
                             }
 
-                            addJavascriptInterface(
-                                object {
-                                    @JavascriptInterface
-                                    fun onApiToken(token: String?) {
-                                        acceptApiToken(this@apply, token)
-                                    }
-                                },
-                                "Mp3ProAuthBridge"
-                            )
+                            // JS-мост нужен только Spotify/SoundCloud; Яндекс, VK и Audius отдают credential через redirect URL
+                            if (provider == StreamingProvider.SPOTIFY || provider == StreamingProvider.SOUNDCLOUD) {
+                                addJavascriptInterface(
+                                    object {
+                                        @JavascriptInterface
+                                        fun onApiToken(token: String?) {
+                                            acceptApiToken(this@apply, token)
+                                        }
+                                    },
+                                    "Mp3ProAuthBridge"
+                                )
+                            }
 
                             fun interceptUrl(view: WebView?, url: String?): Boolean {
                                 if (!url.isNullOrBlank()) {

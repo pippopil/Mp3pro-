@@ -113,18 +113,18 @@ class MP3PlayerApp : Application(), ImageLoaderFactory {
             val notificationManager = getSystemService(NotificationManager::class.java) ?: return
             val legacyChannel = NotificationChannel(
                 PLAYBACK_CHANNEL_ID,
-                "Фоновое воспроизведение музыки",
+                getString(R.string.notification_channel_legacy_name),
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Элементы управления воспроизведением аудио в шторке"
+                description = getString(R.string.notification_channel_legacy_desc)
                 setShowBadge(false)
             }
             val media3Channel = NotificationChannel(
                 "mp3_pro_media_session_channel",
-                "MP3 Player Pro",
+                getString(R.string.notification_channel_media3_name),
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Управление воспроизведением, обложка и перемотка для Android 14+"
+                description = getString(R.string.notification_channel_media3_desc)
                 setShowBadge(false)
                 lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
             }

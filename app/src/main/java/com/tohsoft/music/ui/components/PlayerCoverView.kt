@@ -1,6 +1,12 @@
 package com.tohsoft.music.ui.components
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.*
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,6 +31,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -51,6 +58,8 @@ fun PlayerCoverView(
     bassBoostGain: Int = 15,
     audioSessionId: Int = 0,
     onBassBoostChange: ((Int) -> Unit)? = null,
+    coverSize: Dp = 190.dp,
+    showBassControl: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -102,13 +111,22 @@ fun PlayerCoverView(
         remember { mutableFloatStateOf(1.0f) }
     }
 
+    val tonearmAngle by animateFloatAsState(
+        targetValue = if (isPlaying) 26f else 10f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessLow
+        ),
+        label = "TonearmAngle"
+    )
+
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
             modifier = Modifier
-                .size(190.dp)
+                .size(coverSize)
                 .graphicsLayer {
                     val s = bassScaleState.value
                     scaleX = s
@@ -116,7 +134,23 @@ fun PlayerCoverView(
                 },
             contentAlignment = Alignment.Center
         ) {
-            when (style) {
+            AnimatedContent(
+                targetState = style,
+                transitionSpec = {
+                    (fadeIn(tween(260, easing = FastOutSlowInEasing)) +
+                        scaleIn(initialScale = 0.92f, animationSpec = tween(260, easing = FastOutSlowInEasing)))
+                        .togetherWith(
+                            fadeOut(tween(180, easing = FastOutSlowInEasing)) +
+                                scaleOut(targetScale = 0.94f, animationSpec = tween(180, easing = FastOutSlowInEasing))
+                        )
+                },
+                label = "CoverStyleTransition"
+            ) { activeStyle ->
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    when (activeStyle) {
                 CoverStyle.VINYL_RECORD -> {
                     // Виниловая пластинка с аналоговыми канавками, радиальными бликами света и вращением в draw-фазе
                     Box(
@@ -146,16 +180,16 @@ fun PlayerCoverView(
                             ),
                         contentAlignment = Alignment.Center
                     ) {
-                        // Концентрические канавки винила
-                        Box(modifier = Modifier.size(168.dp).border(1.dp, Color(0x3364748B), CircleShape))
-                        Box(modifier = Modifier.size(148.dp).border(1.dp, Color(0x2264748B), CircleShape))
-                        Box(modifier = Modifier.size(128.dp).border(1.dp, Color(0x3364748B), CircleShape))
-                        Box(modifier = Modifier.size(108.dp).border(1.dp, Color(0x2264748B), CircleShape))
+                        // Концентрические канавки винила (пропорционально coverSize)
+                        Box(modifier = Modifier.size(coverSize * 0.89f).border(1.dp, Color(0x3364748B), CircleShape))
+                        Box(modifier = Modifier.size(coverSize * 0.78f).border(1.dp, Color(0x2264748B), CircleShape))
+                        Box(modifier = Modifier.size(coverSize * 0.68f).border(1.dp, Color(0x3364748B), CircleShape))
+                        Box(modifier = Modifier.size(coverSize * 0.57f).border(1.dp, Color(0x2264748B), CircleShape))
 
                         // Центральный вращающийся лейбл с обложкой
                         Box(
                             modifier = Modifier
-                                .size(90.dp)
+                                .size(coverSize * 0.48f)
                                 .clip(CircleShape)
                                 .background(
                                     Brush.linearGradient(
@@ -176,7 +210,7 @@ fun PlayerCoverView(
                                 Text(
                                     text = "♫",
                                     color = Color.White,
-                                    fontSize = 32.sp,
+                                    fontSize = (coverSize.value * 0.17f).sp,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
@@ -185,37 +219,38 @@ fun PlayerCoverView(
                         // Центральное отверстие шпинделя
                         Box(
                             modifier = Modifier
-                                .size(14.dp)
+                                .size(coverSize * 0.075f)
                                 .clip(CircleShape)
                                 .background(Color(0xFF020617))
                                 .border(1.5.dp, Color(0xFFE2E8F0), CircleShape)
                         )
                     }
 
-                    // Тонарм проигрывателя (стилус/игла)
+                    // Тонарм проигрывателя (стилус/игла) с плавным ходом
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .offset(x = (-2).dp, y = 4.dp)
-                            .size(width = 6.dp, height = 36.dp)
-                            .rotate(if (isPlaying) 26f else 10f)
-                            .clip(RoundedCornerShape(3.dp))
+                            .offset(x = (-coverSize * 0.02f), y = coverSize * 0.03f)
+                            .size(width = (coverSize * 0.032f).coerceAtLeast(5.dp), height = coverSize * 0.22f)
+                            .rotate(tonearmAngle)
+                            .clip(RoundedCornerShape(4.dp))
                             .background(
                                 Brush.verticalGradient(
                                     listOf(Color(0xFFE2E8F0), Color(0xFF64748B))
                                 )
                             )
-                            .border(1.dp, Color.White.copy(alpha = 0.5f), RoundedCornerShape(3.dp))
+                            .border(1.dp, Color.White.copy(alpha = 0.5f), RoundedCornerShape(4.dp))
                     )
                 }
 
                 CoverStyle.GLASS_3D -> {
+                    val cardSize = coverSize * 0.94f
                     // 3D Карточка со стеклянной фаской и тенями
                     Card(
                         modifier = Modifier
-                            .size(180.dp)
-                            .shadow(16.dp, RoundedCornerShape(20.dp), spotColor = Color(0xFF06B6D4)),
-                        shape = RoundedCornerShape(20.dp),
+                            .size(cardSize)
+                            .shadow(20.dp, RoundedCornerShape(24.dp), spotColor = Color(0xFF06B6D4)),
+                        shape = RoundedCornerShape(24.dp),
                         colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A))
                     ) {
                         Box(
@@ -232,7 +267,7 @@ fun PlayerCoverView(
                                     contentScale = ContentScale.Crop
                                 )
                             } else {
-                                Text("♫", color = Color(0xFF06B6D4), fontSize = 48.sp)
+                                Text("♫", color = Color(0xFF06B6D4), fontSize = (coverSize.value * 0.25f).sp)
                             }
 
                             // Стеклянный блик
@@ -247,7 +282,7 @@ fun PlayerCoverView(
                                             )
                                         )
                                     )
-                                    .border(1.5.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(20.dp))
+                                    .border(1.5.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(24.dp))
                             )
                         }
                     }
@@ -260,16 +295,16 @@ fun PlayerCoverView(
                             model = coverModel,
                             contentDescription = null,
                             modifier = Modifier
-                                .size(190.dp)
-                                .blur(24.dp)
+                                .size(coverSize)
+                                .blur(26.dp)
                                 .clip(CircleShape),
                             contentScale = ContentScale.Crop
                         )
                     } else {
                         Box(
                             modifier = Modifier
-                                .size(180.dp)
-                                .blur(22.dp)
+                                .size(coverSize * 0.94f)
+                                .blur(24.dp)
                                 .clip(CircleShape)
                                 .background(Color(0xFF06B6D4).copy(alpha = 0.45f))
                         )
@@ -277,10 +312,10 @@ fun PlayerCoverView(
 
                     Box(
                         modifier = Modifier
-                            .size(170.dp)
-                            .clip(RoundedCornerShape(18.dp))
+                            .size(coverSize * 0.90f)
+                            .clip(RoundedCornerShape(22.dp))
                             .background(Color(0xFF0C142B))
-                            .border(2.dp, Color(0xFF22D3EE), RoundedCornerShape(18.dp)),
+                            .border(2.dp, Color(0xFF22D3EE), RoundedCornerShape(22.dp)),
                         contentAlignment = Alignment.Center
                     ) {
                         if (coverModel != null && coverModel.toString().isNotBlank()) {
@@ -291,7 +326,7 @@ fun PlayerCoverView(
                                 contentScale = ContentScale.Crop
                             )
                         } else {
-                            Text("♫", color = Color(0xFF22D3EE), fontSize = 48.sp)
+                            Text("♫", color = Color(0xFF22D3EE), fontSize = (coverSize.value * 0.25f).sp)
                         }
                     }
                 }
@@ -300,12 +335,12 @@ fun PlayerCoverView(
                     // Полноэкранный стиль
                     Box(
                         modifier = Modifier
-                            .size(180.dp)
-                            .clip(RoundedCornerShape(18.dp))
+                            .size(coverSize * 0.96f)
+                            .clip(RoundedCornerShape(24.dp))
                             .background(
                                 Brush.linearGradient(listOf(Color(0xFF1E293B), Color(0xFF0F172A)))
                             )
-                            .shadow(12.dp),
+                            .shadow(16.dp, RoundedCornerShape(24.dp)),
                         contentAlignment = Alignment.Center
                     ) {
                         if (coverModel != null && coverModel.toString().isNotBlank()) {
@@ -316,17 +351,18 @@ fun PlayerCoverView(
                                 contentScale = ContentScale.Crop
                             )
                         } else {
-                            Text("♫", color = Color.White, fontSize = 54.sp)
+                            Text("♫", color = Color.White, fontSize = (coverSize.value * 0.28f).sp)
                         }
+                    }
+                }
                     }
                 }
             }
         }
 
-        Spacer(Modifier.height(4.dp))
-
-        // Интерактивный регулятор Bass Boost прямо под обложкой с трансляцией в AudioSession
-        if (onBassBoostChange != null) {
+        // Интерактивный регулятор Bass Boost прямо под обложкой (скрыт в компактном FullPlayerScreen)
+        if (showBassControl && onBassBoostChange != null) {
+            Spacer(Modifier.height(4.dp))
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))

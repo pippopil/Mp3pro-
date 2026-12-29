@@ -8,4 +8,20 @@
     <string name="export_settings_backup">Экспорт настроек и EQ (JSON)</string>
     <string name="import_settings_backup">Импорт настроек и EQ (JSON)</string>
     <string name="dsp_active_label">32-bit Float DSP + Soft Limiter</string>
+    <string name="notification_channel_legacy_name">Фоновое воспроизведение музыки</string>
+    <string name="notification_channel_legacy_desc">Элементы управления воспроизведением аудио в шторке</string>
+    <string name="notification_channel_media3_name">MP3 Player Pro</string>
+    <string name="notification_channel_media3_desc">Управление воспроизведением, обложка и перемотка для Android 14+</string>
+    <string name="player_mode_cover">Обложка</string>
+    <string name="player_mode_lyrics">Текст</string>
+    <string name="player_action_play">Воспроизвести</string>
+    <string name="player_action_pause">Пауза</string>
+    <string name="player_action_next">Следующий трек</string>
+    <string name="player_action_previous">Предыдущий трек</string>
+    <string name="player_action_queue">Очередь</string>
+    <string name="player_action_equalizer">Эквалайзер</string>
+    <string name="player_action_timer">Таймер</string>
+    <string name="player_action_more">Ещё</string>
+    <string name="yandex_playlist_online_badge">Яндекс Музыка · онлайн</string>
+    <string name="yandex_back_to_library">К библиотеке</string>
 </resources>

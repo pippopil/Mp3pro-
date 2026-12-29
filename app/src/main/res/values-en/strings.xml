@@ -8,4 +8,20 @@
     <string name="export_settings_backup">Export Settings &amp; EQ (JSON)</string>
     <string name="import_settings_backup">Import Settings &amp; EQ (JSON)</string>
     <string name="dsp_active_label">32-bit Float DSP + Soft Limiter</string>
+    <string name="notification_channel_legacy_name">Background Music Playback</string>
+    <string name="notification_channel_legacy_desc">Audio playback controls in the notification shade</string>
+    <string name="notification_channel_media3_name">MP3 Player Pro</string>
+    <string name="notification_channel_media3_desc">Playback controls, artwork, and seeking for Android 14+</string>
+    <string name="player_mode_cover">Cover</string>
+    <string name="player_mode_lyrics">Lyrics</string>
+    <string name="player_action_play">Play</string>
+    <string name="player_action_pause">Pause</string>
+    <string name="player_action_next">Next track</string>
+    <string name="player_action_previous">Previous track</string>
+    <string name="player_action_queue">Queue</string>
+    <string name="player_action_equalizer">Equalizer</string>
+    <string name="player_action_timer">Timer</string>
+    <string name="player_action_more">More</string>
+    <string name="yandex_playlist_online_badge">Yandex Music · online</string>
+    <string name="yandex_back_to_library">Back to library</string>
 </resources>

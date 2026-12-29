@@ -56,6 +56,11 @@ jobs:
           fi
           chmod +x ./gradlew
 
+      - name: 📏 File-Size Audit (Non-blocking, >500 lines)
+        run: |
+          echo "Kotlin files exceeding 500 lines (refactoring backlog):"
+          find app/src/main/java -name "*.kt" -print0 | xargs -0 wc -l | awk '$1 > 500 && $2 != "total" { printf "%6d  %s\n", $1, $2 }' | sort -rn || true
+
       - name: 🧪 Run Unit Tests (Standard + Car)
         run: ./gradlew testStandardDebugUnitTest testCarDebugUnitTest --stacktrace
 

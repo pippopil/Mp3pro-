@@ -404,11 +404,20 @@ fun MainPlayerScreen(
             }
         }
 
-        // Full Screen Player Overlay (matching modern styled design)
+        // Full Screen Player Overlay (smooth slide + gentle scale + fade)
         AnimatedVisibility(
             visible = uiState.isFullPlayerOpen,
-            enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
-            exit = slideOutVertically(targetOffsetY = { it }) + fadeOut()
+            enter = slideInVertically(
+                initialOffsetY = { it / 2 },
+                animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing)
+            ) + scaleIn(
+                initialScale = 0.96f,
+                animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing)
+            ) + fadeIn(animationSpec = tween(durationMillis = 260)),
+            exit = slideOutVertically(
+                targetOffsetY = { it / 2 },
+                animationSpec = tween(durationMillis = 240, easing = FastOutLinearInEasing)
+            ) + fadeOut(animationSpec = tween(durationMillis = 200))
         ) {
             uiState.currentSong?.let { song ->
                 FullPlayerScreen(
@@ -2445,6 +2454,20 @@ fun FullPlayerScreen(
         0f
     }
 
+    val haloAlpha by animateFloatAsState(
+        targetValue = if (isPlaying) 1f else 0.45f,
+        animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing),
+        label = "AmbientHaloAlpha"
+    )
+    val playBtnScale by animateFloatAsState(
+        targetValue = if (isPlaying) 1f else 0.94f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "PlayButtonScale"
+    )
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -2452,20 +2475,21 @@ fun FullPlayerScreen(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // Subtle ambient radial halo behind cover stage
+        // Subtle ambient radial halo behind enlarged cover stage
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(380.dp)
+                .height(440.dp)
                 .align(Alignment.TopCenter)
+                .graphicsLayer { alpha = haloAlpha }
                 .background(
                     Brush.radialGradient(
                         colors = listOf(
-                            Color(0x1F00D4A0),
-                            Color(0x1238BDF8),
+                            Color(0x2800D4A0),
+                            Color(0x1638BDF8),
                             Color.Transparent
                         ),
-                        radius = 560f
+                        radius = 640f
                     )
                 )
         )
@@ -2473,7 +2497,7 @@ fun FullPlayerScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 20.dp, vertical = 6.dp),
+                .padding(horizontal = 18.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             // 1. MINIMAL 3-ZONE TOP BAR (Collapse | Queue context | Audio Output + Track Menu)
@@ -2571,7 +2595,29 @@ fun FullPlayerScreen(
 
             Spacer(Modifier.height(10.dp))
 
-            // 2. CLEAN SEGMENTED SWITCH: Обложка | Текст (replaces scrolling emoji style strip)
+            // 2. CLEAN SEGMENTED SWITCH: Обложка | Текст with smooth animated pill colors
+            val coverActive = !isLyricsViewOpen
+            val coverBg by animateColorAsState(
+                targetValue = if (coverActive) Color(0x2800D4A0) else Color.Transparent,
+                animationSpec = tween(220),
+                label = "CoverTabBg"
+            )
+            val coverBorder by animateColorAsState(
+                targetValue = if (coverActive) Color(0x5900D4A0) else Color.Transparent,
+                animationSpec = tween(220),
+                label = "CoverTabBorder"
+            )
+            val lyricsBg by animateColorAsState(
+                targetValue = if (isLyricsViewOpen) Color(0x2838BDF8) else Color.Transparent,
+                animationSpec = tween(220),
+                label = "LyricsTabBg"
+            )
+            val lyricsBorder by animateColorAsState(
+                targetValue = if (isLyricsViewOpen) Color(0x5938BDF8) else Color.Transparent,
+                animationSpec = tween(220),
+                label = "LyricsTabBorder"
+            )
+
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(14.dp))
@@ -2580,16 +2626,11 @@ fun FullPlayerScreen(
                     .padding(3.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val coverActive = !isLyricsViewOpen
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(11.dp))
-                        .background(if (coverActive) Color(0x2800D4A0) else Color.Transparent)
-                        .border(
-                            width = 1.dp,
-                            color = if (coverActive) Color(0x5900D4A0) else Color.Transparent,
-                            shape = RoundedCornerShape(11.dp)
-                        )
+                        .background(coverBg)
+                        .border(width = 1.dp, color = coverBorder, shape = RoundedCornerShape(11.dp))
                         .clickable {
                             if (isLyricsViewOpen) {
                                 onToggleLyricsView()
@@ -2597,7 +2638,7 @@ fun FullPlayerScreen(
                                 onCycleCoverStyle()
                             }
                         }
-                        .padding(horizontal = 16.dp, vertical = 7.dp),
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -2617,16 +2658,12 @@ fun FullPlayerScreen(
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(11.dp))
-                        .background(if (isLyricsViewOpen) Color(0x2838BDF8) else Color.Transparent)
-                        .border(
-                            width = 1.dp,
-                            color = if (isLyricsViewOpen) Color(0x5938BDF8) else Color.Transparent,
-                            shape = RoundedCornerShape(11.dp)
-                        )
+                        .background(lyricsBg)
+                        .border(width = 1.dp, color = lyricsBorder, shape = RoundedCornerShape(11.dp))
                         .clickable {
                             if (!isLyricsViewOpen) onToggleLyricsView()
                         }
-                        .padding(horizontal = 16.dp, vertical = 7.dp),
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -2644,38 +2681,70 @@ fun FullPlayerScreen(
                 }
             }
 
-            // 3. HERO STAGE: INTERACTIVE COVER ART OR SYNCHRONIZED LYRICS
-            Box(
+            // 3. ENLARGED HERO STAGE: RESPONSIVE ARTWORK OR SYNCHRONIZED LYRICS with smooth transition
+            BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .padding(vertical = 12.dp),
+                    .padding(vertical = 8.dp),
                 contentAlignment = Alignment.Center
             ) {
-                if (isLyricsViewOpen) {
-                    com.tohsoft.music.ui.components.SyncedLyricsView(
-                        songTitle = song.title,
-                        songArtist = song.artist,
-                        lines = lyricsLines,
-                        isSynced = isLyricsSynced,
-                        sourceLabel = lyricsSourceLabel,
-                        isLoading = isLoadingLyrics,
-                        rawText = lyricsRawText,
-                        currentPositionMs = currentPositionMs,
-                        onSeekTo = onSeekTo,
-                        onRefreshOnline = onRefreshLyricsOnline,
-                        onSaveCustomLyrics = onSaveCustomLyrics,
-                        onCloseLyrics = onToggleLyricsView
-                    )
-                } else {
-                    PlayerCoverView(
-                        coverModel = song.coverUrl ?: song.albumArtUri,
-                        isPlaying = isPlaying,
-                        style = coverStyle,
-                        bassBoostGain = bassBoostGain,
-                        audioSessionId = audioSessionId,
-                        onBassBoostChange = onBassBoostChange
-                    )
+                val heroSize = minOf(maxWidth - 12.dp, maxHeight - 4.dp).coerceIn(210.dp, 312.dp)
+                AnimatedContent(
+                    targetState = isLyricsViewOpen,
+                    transitionSpec = {
+                        (fadeIn(tween(280, easing = FastOutSlowInEasing)) +
+                            scaleIn(initialScale = 0.94f, animationSpec = tween(280, easing = FastOutSlowInEasing)))
+                            .togetherWith(
+                                fadeOut(tween(190, easing = FastOutSlowInEasing)) +
+                                    scaleOut(targetScale = 0.95f, animationSpec = tween(190, easing = FastOutSlowInEasing))
+                            )
+                    },
+                    label = "StageModeTransition"
+                ) { showLyrics ->
+                    if (showLyrics) {
+                        com.tohsoft.music.ui.components.SyncedLyricsView(
+                            songTitle = song.title,
+                            songArtist = song.artist,
+                            lines = lyricsLines,
+                            isSynced = isLyricsSynced,
+                            sourceLabel = lyricsSourceLabel,
+                            isLoading = isLoadingLyrics,
+                            rawText = lyricsRawText,
+                            currentPositionMs = currentPositionMs,
+                            onSeekTo = onSeekTo,
+                            onRefreshOnline = onRefreshLyricsOnline,
+                            onSaveCustomLyrics = onSaveCustomLyrics,
+                            onCloseLyrics = onToggleLyricsView
+                        )
+                    } else {
+                        AnimatedContent(
+                            targetState = song,
+                            transitionSpec = {
+                                (fadeIn(tween(300, easing = FastOutSlowInEasing)) +
+                                    slideInHorizontally(tween(300, easing = FastOutSlowInEasing)) { it / 10 } +
+                                    scaleIn(initialScale = 0.94f, animationSpec = tween(300, easing = FastOutSlowInEasing)))
+                                    .togetherWith(
+                                        fadeOut(tween(200, easing = FastOutSlowInEasing)) +
+                                            slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { -it / 10 } +
+                                            scaleOut(targetScale = 0.96f, animationSpec = tween(200, easing = FastOutSlowInEasing))
+                                    )
+                            },
+                            contentKey = { it.id },
+                            label = "TrackCoverTransition"
+                        ) { activeSong ->
+                            PlayerCoverView(
+                                coverModel = activeSong.coverUrl ?: activeSong.albumArtUri,
+                                isPlaying = isPlaying,
+                                style = coverStyle,
+                                bassBoostGain = bassBoostGain,
+                                audioSessionId = audioSessionId,
+                                onBassBoostChange = onBassBoostChange,
+                                coverSize = heroSize,
+                                showBassControl = false
+                            )
+                        }
+                    }
                 }
             }
 
@@ -2694,235 +2763,283 @@ fun FullPlayerScreen(
                 )
             }
 
-            // 4. TRACK TITLE, ARTIST & COMPACT QUALITY LINK
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+            // 4. UNIFIED FROSTED CONTROL CONSOLE (Track Meta + Waveform + Seekbar + Grouped Transport)
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = Color(0x9E0B1428),
+                border = BorderStroke(1.dp, Color(0x1FFFFFFF)),
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
                     modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 12.dp)
-                ) {
-                    Text(
-                        text = song.title,
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 21.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = song.artist,
-                        color = ColorTextMuted,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                // Subtle single-line audio quality button opening Equalizer
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = Color(0x1600D4A0),
-                    border = BorderStroke(1.dp, Color(0x3D00D4A0)),
-                    modifier = Modifier.clickable(onClick = onOpenEqualizer)
-                ) {
-                    Text(
-                        text = "Hi-Res · EQ",
-                        color = ColorTurquoise,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
-                    )
-                }
-            }
-
-            // 5. LIVE WAVEFORM VISUALIZER (tap to switch mode)
-            com.tohsoft.music.ui.components.AudioWaveformVisualizer(
-                isPlaying = isPlaying,
-                progressFraction = progress,
-                height = if (isLyricsViewOpen) 34.dp else 44.dp,
-                modifier = Modifier.padding(vertical = 2.dp)
-            )
-
-            // 6. SEEKBAR + TABULAR TIMESTAMPS
-            Column(
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Slider(
-                    value = progress,
-                    onValueChange = { frac ->
-                        val newPos = (frac * durationMs).toLong()
-                        onSeekTo(newPos)
-                    },
-                    modifier = Modifier
                         .fillMaxWidth()
-                        .height(26.dp),
-                    colors = SliderDefaults.colors(
-                        thumbColor = ColorTurquoise,
-                        activeTrackColor = ColorTurquoise,
-                        inactiveTrackColor = Color(0x2BFFFFFF)
-                    )
-                )
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 2.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text(
-                        text = posFormatted,
-                        color = ColorTextMuted,
-                        style = TextStyle(
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            fontFeatureSettings = "tnum"
+                    // Track title, artist (animated crossfade) & compact quality badge
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        AnimatedContent(
+                            targetState = song,
+                            transitionSpec = {
+                                (fadeIn(tween(240, easing = FastOutSlowInEasing)) +
+                                    slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { it / 12 })
+                                    .togetherWith(
+                                        fadeOut(tween(160, easing = FastOutSlowInEasing)) +
+                                            slideOutHorizontally(tween(160, easing = FastOutSlowInEasing)) { -it / 12 }
+                                    )
+                            },
+                            contentKey = { it.id },
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 10.dp),
+                            label = "TrackMetaTransition"
+                        ) { activeSong ->
+                            Column {
+                                Text(
+                                    text = activeSong.title,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 19.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = activeSong.artist,
+                                    color = ColorTextMuted,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0x1800D4A0),
+                            border = BorderStroke(1.dp, Color(0x4000D4A0)),
+                            modifier = Modifier.clickable(onClick = onOpenEqualizer)
+                        ) {
+                            Text(
+                                text = "Hi-Res · EQ",
+                                color = ColorTurquoise,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+
+                    // Slim live waveform visualizer
+                    com.tohsoft.music.ui.components.AudioWaveformVisualizer(
+                        isPlaying = isPlaying,
+                        progressFraction = progress,
+                        height = if (isLyricsViewOpen) 26.dp else 32.dp
+                    )
+
+                    // Seekbar + tabular timestamps
+                    Slider(
+                        value = progress,
+                        onValueChange = { frac ->
+                            val newPos = (frac * durationMs).toLong()
+                            onSeekTo(newPos)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(24.dp),
+                        colors = SliderDefaults.colors(
+                            thumbColor = ColorTurquoise,
+                            activeTrackColor = ColorTurquoise,
+                            inactiveTrackColor = Color(0x2BFFFFFF)
                         )
                     )
-                    Text(
-                        text = durFormatted,
-                        color = ColorTextMuted,
-                        style = TextStyle(
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            fontFeatureSettings = "tnum"
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = posFormatted,
+                            color = ColorTextMuted,
+                            style = TextStyle(
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                fontFeatureSettings = "tnum"
+                            )
                         )
+                        Text(
+                            text = durFormatted,
+                            color = ColorTextMuted,
+                            style = TextStyle(
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                fontFeatureSettings = "tnum"
+                            )
+                        )
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    // Grouped Hero Playback Transport Controls
+                    val shuffleBg by animateColorAsState(
+                        targetValue = if (isShuffle) Color(0x2200D4A0) else Color.Transparent,
+                        animationSpec = tween(180),
+                        label = "ShuffleBg"
                     )
+                    val repeatActive = repeatMode != RepeatMode.NONE
+                    val repeatBg by animateColorAsState(
+                        targetValue = if (repeatActive) Color(0x2200D4A0) else Color.Transparent,
+                        animationSpec = tween(180),
+                        label = "RepeatBg"
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // Shuffle
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .background(shuffleBg)
+                                .clickable(onClick = onToggleShuffle)
+                        ) {
+                            Box(modifier = Modifier.align(Alignment.Center)) {
+                                HeaderShuffleIcon(
+                                    color = if (isShuffle) ColorTurquoise else Color(0xFF94A3B8),
+                                    size = 19.dp
+                                )
+                            }
+                            if (isShuffle) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(bottom = 5.dp)
+                                        .size(4.dp)
+                                        .clip(CircleShape)
+                                        .background(ColorTurquoise)
+                                )
+                            }
+                        }
+
+                        // Previous
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x14FFFFFF))
+                                .clickable(onClick = onPrev),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            PlayerPrevIcon(color = Color.White, size = 23.dp)
+                        }
+
+                        // Primary Play / Pause Hero Button with morphing icon & spring scale
+                        Box(
+                            modifier = Modifier
+                                .size(72.dp)
+                                .graphicsLayer {
+                                    scaleX = playBtnScale
+                                    scaleY = playBtnScale
+                                }
+                                .clip(CircleShape)
+                                .background(Color(0x1E00D4A0))
+                                .border(1.dp, Color(0x4500D4A0), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(62.dp)
+                                    .shadow(
+                                        elevation = 14.dp,
+                                        shape = CircleShape,
+                                        ambientColor = ColorTurquoise,
+                                        spotColor = ColorTurquoise
+                                    )
+                                    .clip(CircleShape)
+                                    .background(
+                                        Brush.linearGradient(
+                                            listOf(Color(0xFF22D3EE), Color(0xFF00D4A0))
+                                        )
+                                    )
+                                    .clickable(onClick = onTogglePlayPause),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                AnimatedContent(
+                                    targetState = isPlaying,
+                                    transitionSpec = {
+                                        (scaleIn(initialScale = 0.65f, animationSpec = tween(170)) +
+                                            fadeIn(tween(150)))
+                                            .togetherWith(
+                                                scaleOut(targetScale = 0.65f, animationSpec = tween(140)) +
+                                                    fadeOut(tween(120))
+                                            )
+                                    },
+                                    label = "PlayPauseMorph"
+                                ) { playing ->
+                                    if (playing) {
+                                        PlayerPauseIcon(color = Color(0xFF041016), size = 25.dp)
+                                    } else {
+                                        PlayerPlayIcon(color = Color(0xFF041016), size = 27.dp)
+                                    }
+                                }
+                            }
+                        }
+
+                        // Next
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x14FFFFFF))
+                                .clickable(onClick = onNext),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            PlayerNextIcon(color = Color.White, size = 23.dp)
+                        }
+
+                        // Repeat
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .background(repeatBg)
+                                .clickable(onClick = onToggleRepeat)
+                        ) {
+                            Box(modifier = Modifier.align(Alignment.Center)) {
+                                PlayerRepeatIcon(
+                                    color = if (repeatActive) ColorTurquoise else Color(0xFF94A3B8),
+                                    showOne = repeatMode == RepeatMode.ONE,
+                                    size = 19.dp
+                                )
+                            }
+                            if (repeatActive) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(bottom = 5.dp)
+                                        .size(4.dp)
+                                        .clip(CircleShape)
+                                        .background(ColorTurquoise)
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
             Spacer(Modifier.height(10.dp))
-
-            // 7. GROUPED HERO PLAYBACK TRANSPORT CONTROLS (Vector icons, glowing Play/Pause)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Shuffle
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(if (isShuffle) Color(0x1E00D4A0) else Color.Transparent)
-                        .clickable(onClick = onToggleShuffle)
-                ) {
-                    Box(modifier = Modifier.align(Alignment.Center)) {
-                        HeaderShuffleIcon(
-                            color = if (isShuffle) ColorTurquoise else Color(0xFF94A3B8),
-                            size = 20.dp
-                        )
-                    }
-                    if (isShuffle) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(bottom = 5.dp)
-                                .size(4.dp)
-                                .clip(CircleShape)
-                                .background(ColorTurquoise)
-                        )
-                    }
-                }
-
-                // Previous
-                Box(
-                    modifier = Modifier
-                        .size(50.dp)
-                        .clip(CircleShape)
-                        .background(Color(0x12FFFFFF))
-                        .clickable(onClick = onPrev),
-                    contentAlignment = Alignment.Center
-                ) {
-                    PlayerPrevIcon(color = Color.White, size = 24.dp)
-                }
-
-                // Primary Play / Pause Hero Button
-                Box(
-                    modifier = Modifier
-                        .size(74.dp)
-                        .clip(CircleShape)
-                        .background(Color(0x1E00D4A0))
-                        .border(1.dp, Color(0x4500D4A0), CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(64.dp)
-                            .shadow(
-                                elevation = 12.dp,
-                                shape = CircleShape,
-                                ambientColor = ColorTurquoise,
-                                spotColor = ColorTurquoise
-                            )
-                            .clip(CircleShape)
-                            .background(
-                                Brush.linearGradient(
-                                    listOf(Color(0xFF22D3EE), Color(0xFF00D4A0))
-                                )
-                            )
-                            .clickable(onClick = onTogglePlayPause),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (isPlaying) {
-                            PlayerPauseIcon(color = Color(0xFF041016), size = 26.dp)
-                        } else {
-                            PlayerPlayIcon(color = Color(0xFF041016), size = 28.dp)
-                        }
-                    }
-                }
-
-                // Next
-                Box(
-                    modifier = Modifier
-                        .size(50.dp)
-                        .clip(CircleShape)
-                        .background(Color(0x12FFFFFF))
-                        .clickable(onClick = onNext),
-                    contentAlignment = Alignment.Center
-                ) {
-                    PlayerNextIcon(color = Color.White, size = 24.dp)
-                }
-
-                // Repeat
-                val repeatActive = repeatMode != RepeatMode.NONE
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(if (repeatActive) Color(0x1E00D4A0) else Color.Transparent)
-                        .clickable(onClick = onToggleRepeat)
-                ) {
-                    Box(modifier = Modifier.align(Alignment.Center)) {
-                        PlayerRepeatIcon(
-                            color = if (repeatActive) ColorTurquoise else Color(0xFF94A3B8),
-                            showOne = repeatMode == RepeatMode.ONE,
-                            size = 20.dp
-                        )
-                    }
-                    if (repeatActive) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(bottom = 5.dp)
-                                .size(4.dp)
-                                .clip(CircleShape)
-                                .background(ColorTurquoise)
-                        )
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(14.dp))
 
             // 8. COMPACT 4-SLOT UTILITY DOCK (ZERO duplicates — secondary tools grouped in "Ещё")
             Row(
