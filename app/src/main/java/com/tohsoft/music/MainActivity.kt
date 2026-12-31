@@ -525,28 +525,27 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     onReverbChange = { viewModel.setReverb(it) },
                     onResetEq = { viewModel.resetEq() },
                     onToggleParametricMode = { viewModel.setParametricMode(it) },
-                    onToggleAutoEq = { viewModel.toggleAutoEq(it) },
                     onPreampChange = { viewModel.setPreamp(it) },
                     onToggleLimiter = { viewModel.toggleLimiter(it) },
                     onTrebleChange = { viewModel.setTreble(it) },
                     onRequestOverlayPermission = {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                            if (!Settings.canDrawOverlays(this)) {
+                            if (!Settings.canDrawOverlays(this@MainActivity)) {
                                 val intent = Intent(
                                     Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                                     Uri.parse("package:" + packageName)
                                 )
                                 startActivity(intent)
-                                Toast.makeText(this, "Разрешите показ поверх других приложений для островка", Toast.LENGTH_LONG).show()
-                            } else if (DynamicIslandOverlayService.isBackgroundPopupDenied(this)) {
+                                Toast.makeText(this@MainActivity, "Разрешите показ поверх других приложений для островка", Toast.LENGTH_LONG).show()
+                            } else if (DynamicIslandOverlayService.isBackgroundPopupDenied(this@MainActivity)) {
                                 Toast.makeText(
-                                    this,
+                                    this@MainActivity,
                                     "Включите «Всплывающие окна в фоне», чтобы островок открывал плеер",
                                     Toast.LENGTH_LONG
                                 ).show()
-                                DynamicIslandOverlayService.openBackgroundPopupSettings(this)
+                                DynamicIslandOverlayService.openBackgroundPopupSettings(this@MainActivity)
                             } else {
-                                Toast.makeText(this, "Островок активен! При сворачивании появится у камеры 🐸", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(this@MainActivity, "Островок активен! При сворачивании появится у камеры 🐸", Toast.LENGTH_SHORT).show()
                             }
                         }
                     },
@@ -602,9 +601,9 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                                     ?: filesDir
                                 val outFile = java.io.File(fallbackDir, "mp3player_pro_backup.json")
                                 viewModel.exportSettingsBackup(Uri.fromFile(outFile))
-                                Toast.makeText(this, "Сохранено в ${outFile.absolutePath}", Toast.LENGTH_LONG).show()
+                                Toast.makeText(this@MainActivity, "Сохранено в ${outFile.absolutePath}", Toast.LENGTH_LONG).show()
                             } catch (_: Exception) {
-                                Toast.makeText(this, "Не удалось сохранить резервную копию", Toast.LENGTH_LONG).show()
+                                Toast.makeText(this@MainActivity, "Не удалось сохранить резервную копию", Toast.LENGTH_LONG).show()
                             }
                         }
                         if (BuildConfig.IS_CAR_EDITION) {
@@ -628,12 +627,12 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                                 val existing = candidates.firstOrNull { it.exists() && it.canRead() }
                                 if (existing != null) {
                                     viewModel.importSettingsBackup(Uri.fromFile(existing))
-                                    Toast.makeText(this, "Загружено из ${existing.absolutePath}", Toast.LENGTH_LONG).show()
+                                    Toast.makeText(this@MainActivity, "Загружено из ${existing.absolutePath}", Toast.LENGTH_LONG).show()
                                 } else {
-                                    Toast.makeText(this, "Положите mp3player_pro_backup.json в папку Download", Toast.LENGTH_LONG).show()
+                                    Toast.makeText(this@MainActivity, "Положите mp3player_pro_backup.json в папку Download", Toast.LENGTH_LONG).show()
                                 }
                             } catch (_: Exception) {
-                                Toast.makeText(this, "Не удалось открыть файл настроек", Toast.LENGTH_LONG).show()
+                                Toast.makeText(this@MainActivity, "Не удалось открыть файл настроек", Toast.LENGTH_LONG).show()
                             }
                         }
                         if (BuildConfig.IS_CAR_EDITION) {
@@ -656,7 +655,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                             }
                             startActivity(Intent.createChooser(emailIntent, "Отправить отзыв"))
                         } catch (e: Exception) {
-                            Toast.makeText(this, "Почтовый клиент не найден", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(this@MainActivity, "Почтовый клиент не найден", Toast.LENGTH_SHORT).show()
                         }
                     },
                     onRateApp = {

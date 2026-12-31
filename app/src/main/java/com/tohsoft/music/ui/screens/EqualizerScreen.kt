@@ -400,7 +400,6 @@ fun EqualizerScreen(
     loudness: Int,
     reverbPreset: Short,
     isParametricMode: Boolean = false,
-    isAutoEqEnabled: Boolean = false,
     preampDb: Float = 0.0f,
     isLimiterEnabled: Boolean = true,
     trebleLevel: Int = 30,
@@ -428,7 +427,6 @@ fun EqualizerScreen(
     onReverbChange: (Short) -> Unit,
     onResetEq: () -> Unit,
     onToggleParametricMode: (Boolean) -> Unit = {},
-    onToggleAutoEq: (Boolean) -> Unit = {},
     onPreampChange: (Float) -> Unit = {},
     onToggleLimiter: (Boolean) -> Unit = {},
     onTrebleChange: (Int) -> Unit = {}
@@ -453,7 +451,7 @@ fun EqualizerScreen(
                 .fillMaxSize()
                 .padding(horizontal = 14.dp, vertical = 8.dp)
         ) {
-            // TOP BAR: Back, Mode Title, Auto-EQ Chip, Switch
+            // TOP BAR: Back, Mode Title, Switch
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -511,27 +509,6 @@ fun EqualizerScreen(
                         color = ColorTurquoise,
                         fontSize = 10.sp
                     )
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (isAutoEqEnabled) Color(0x3310B981) else Color(0x22FFFFFF),
-                    border = BorderStroke(1.dp, if (isAutoEqEnabled) ColorNeonGreen else Color(0x44FFFFFF)),
-                    modifier = Modifier.clickable { onToggleAutoEq(!isAutoEqEnabled) }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("⚡", fontSize = 12.sp)
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = if (isAutoEqEnabled) "АВТО-EQ" else "РУЧНОЙ",
-                            color = if (isAutoEqEnabled) ColorNeonGreen else ColorTextMuted,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 11.sp
-                        )
-                    }
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {

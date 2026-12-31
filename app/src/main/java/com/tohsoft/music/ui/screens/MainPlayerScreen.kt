@@ -186,7 +186,6 @@ fun MainPlayerScreen(
     onRateApp: () -> Unit = {},
     onShareApp: () -> Unit = {},
     onToggleParametricMode: (Boolean) -> Unit = {},
-    onToggleAutoEq: (Boolean) -> Unit = {},
     onPreampChange: (Float) -> Unit = {},
     onToggleLimiter: (Boolean) -> Unit = {},
     onTrebleChange: (Int) -> Unit = {},
@@ -513,7 +512,6 @@ fun MainPlayerScreen(
                 loudness = uiState.loudnessGain,
                 reverbPreset = uiState.reverbPreset,
                 isParametricMode = uiState.isParametricMode,
-                isAutoEqEnabled = uiState.isAutoEqEnabled,
                 preampDb = uiState.eqPreampDb,
                 isLimiterEnabled = uiState.isLimiterEnabled,
                 trebleLevel = uiState.trebleLevel,
@@ -541,7 +539,6 @@ fun MainPlayerScreen(
                 onReverbChange = onReverbChange,
                 onResetEq = onResetEq,
                 onToggleParametricMode = onToggleParametricMode,
-                onToggleAutoEq = onToggleAutoEq,
                 onPreampChange = onPreampChange,
                 onToggleLimiter = onToggleLimiter,
                 onTrebleChange = onTrebleChange
@@ -1017,7 +1014,7 @@ fun TopTabsBar(
                 border = BorderStroke(1.dp, Color(0x18FFFFFF)),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(40.dp)
+                    .height(if (isCar) 50.dp else 40.dp)
             ) {
                 Row(
                     modifier = Modifier
@@ -1048,7 +1045,7 @@ fun TopTabsBar(
                                 text = title,
                                 color = if (isSelected) Color.White else ColorTextMuted,
                                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                fontSize = if (title.length > 7) 11.sp else 12.sp,
+                                fontSize = if (isCar) 13.sp else if (title.length > 7) 11.sp else 12.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -1061,9 +1058,12 @@ fun TopTabsBar(
             if ((isCar || accounts.isNotEmpty()) && activeTab == 0) {
                 LazyRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (isCar) 8.dp else 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val chipHeight = if (isCar) 42.dp else 30.dp
+                    val chipFont = if (isCar) 13.5.sp else 11.sp
+                    val chipPadH = if (isCar) 14.dp else 10.dp
                     item(key = "src_local") {
                         val isLocalActive = activeAccountId == null
                         Surface(
@@ -1074,12 +1074,12 @@ fun TopTabsBar(
                                 if (isLocalActive) Color(0x7700D4A0) else Color(0x18FFFFFF)
                             ),
                             modifier = Modifier
-                                .height(30.dp)
+                                .height(chipHeight)
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable { if (!isLocalActive) onSelectActiveAccount(null) }
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp),
+                                modifier = Modifier.padding(horizontal = chipPadH),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
@@ -1093,7 +1093,7 @@ fun TopTabsBar(
                                     text = if (isCar) "Память / USB" else "Локальные",
                                     color = if (isLocalActive) Color.White else Color(0xFFB4C2DA),
                                     fontWeight = if (isLocalActive) FontWeight.SemiBold else FontWeight.Medium,
-                                    fontSize = 11.sp,
+                                    fontSize = chipFont,
                                     maxLines = 1
                                 )
                             }
@@ -1123,12 +1123,12 @@ fun TopTabsBar(
                                 if (isSelected) dotColor.copy(alpha = 0.85f) else Color(0x18FFFFFF)
                             ),
                             modifier = Modifier
-                                .height(30.dp)
+                                .height(chipHeight)
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable { if (!isSelected) onSelectActiveAccount(acc.id) }
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp),
+                                modifier = Modifier.padding(horizontal = chipPadH),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
@@ -1142,7 +1142,7 @@ fun TopTabsBar(
                                     text = "$cleanName · ${acc.tracks.size}",
                                     color = if (isSelected) Color.White else Color(0xFFB4C2DA),
                                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                    fontSize = 11.sp,
+                                    fontSize = chipFont,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -1155,19 +1155,19 @@ fun TopTabsBar(
                             color = Color(0x18FFCC00),
                             border = BorderStroke(1.dp, Color(0x38FFCC00)),
                             modifier = Modifier
-                                .height(30.dp)
+                                .height(chipHeight)
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable { onOpenYandexModal() }
                         ) {
                             Box(
-                                modifier = Modifier.padding(horizontal = 9.dp),
+                                modifier = Modifier.padding(horizontal = if (isCar) 16.dp else 9.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = "Яндекс",
                                     color = ColorYandexGold,
                                     fontWeight = FontWeight.SemiBold,
-                                    fontSize = 11.sp,
+                                    fontSize = chipFont,
                                     maxLines = 1
                                 )
                             }
@@ -2130,6 +2130,7 @@ fun BottomMiniPlayerBar(
     } else {
         0f
     }
+    val isCarEdition = com.tohsoft.music.BuildConfig.IS_CAR_EDITION
     val controlsEnabled = song != null || hasTracksAvailable
     var horizontalDragTotal by remember { mutableStateOf(0f) }
 
@@ -2190,7 +2191,7 @@ fun BottomMiniPlayerBar(
                 // Cover art preview
                 Box(
                     modifier = Modifier
-                        .size(46.dp)
+                        .size(if (isCarEdition) 50.dp else 46.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(
                             Brush.linearGradient(
@@ -2275,16 +2276,19 @@ fun BottomMiniPlayerBar(
 
                 Spacer(Modifier.width(8.dp))
 
-                // Quick playback controls
+                // Quick playback controls (enlarged for Car HU edition)
+                val miniBtnSize = if (isCarEdition) 42.dp else 34.dp
+                val miniPlaySize = if (isCarEdition) 48.dp else 40.dp
+                val miniIconFont = if (isCarEdition) 18.sp else 15.sp
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(if (isCarEdition) 7.dp else 6.dp)
                 ) {
                     Surface(
                         shape = CircleShape,
                         color = Color(0x16FFFFFF),
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(miniBtnSize)
                             .clip(CircleShape)
                             .clickable(enabled = controlsEnabled, onClick = onPrev)
                     ) {
@@ -2292,14 +2296,14 @@ fun BottomMiniPlayerBar(
                             Text(
                                 text = "⏮",
                                 color = if (controlsEnabled) ColorTurquoise else Color(0x558EA0BE),
-                                fontSize = 15.sp
+                                fontSize = miniIconFont
                             )
                         }
                     }
 
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(miniPlaySize)
                             .clip(CircleShape)
                             .background(if (controlsEnabled) ColorTurquoise else Color(0x3300C996))
                             .clickable(enabled = controlsEnabled, onClick = onTogglePlayPause),
@@ -2308,7 +2312,7 @@ fun BottomMiniPlayerBar(
                         Text(
                             text = if (isPlaying) "⏸" else "▶",
                             color = if (controlsEnabled) Color(0xFF070B18) else Color(0x88FFFFFF),
-                            fontSize = 16.sp,
+                            fontSize = if (isCarEdition) 20.sp else 16.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -2317,7 +2321,7 @@ fun BottomMiniPlayerBar(
                         shape = CircleShape,
                         color = Color(0x16FFFFFF),
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(miniBtnSize)
                             .clip(CircleShape)
                             .clickable(enabled = controlsEnabled, onClick = onNext)
                     ) {
@@ -2325,7 +2329,7 @@ fun BottomMiniPlayerBar(
                             Text(
                                 text = "⏭",
                                 color = if (controlsEnabled) ColorTurquoise else Color(0x558EA0BE),
-                                fontSize = 15.sp
+                                fontSize = miniIconFont
                             )
                         }
                     }
@@ -2335,7 +2339,7 @@ fun BottomMiniPlayerBar(
                         color = Color(0x16FFFFFF),
                         border = BorderStroke(0.5.dp, Color(0x3338BDF8)),
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(miniBtnSize)
                             .clip(CircleShape)
                             .clickable(onClick = onOpenQueueClick)
                     ) {
@@ -2343,7 +2347,7 @@ fun BottomMiniPlayerBar(
                             Text(
                                 text = "☰",
                                 color = Color(0xFFBAE6FD),
-                                fontSize = 14.sp,
+                                fontSize = if (isCarEdition) 17.sp else 14.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -2413,6 +2417,9 @@ fun FullPlayerScreen(
     var showToolsSheet by remember { mutableStateOf(false) }
 
     val isCarEdition = com.tohsoft.music.BuildConfig.IS_CAR_EDITION
+    var carVisualizerMode by remember {
+        mutableStateOf(com.tohsoft.music.ui.components.CarVisualizerMode.MIX)
+    }
     val nebulaBrush = Brush.verticalGradient(
         listOf(
             Color(0xFF070C1D),
@@ -2501,10 +2508,11 @@ fun FullPlayerScreen(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             // 1. MINIMAL 3-ZONE TOP BAR (Collapse | Queue context | Audio Output + Track Menu)
+            val topBarBtnSize = if (isCarEdition) 48.dp else 40.dp
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp),
+                    .height(if (isCarEdition) 56.dp else 48.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -2514,26 +2522,26 @@ fun FullPlayerScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(topBarBtnSize)
                             .clip(CircleShape)
                             .background(Color(0x16FFFFFF))
                             .border(1.dp, Color(0x1FFFFFFF), CircleShape)
                             .clickable(onClick = onClose),
                         contentAlignment = Alignment.Center
                     ) {
-                        PlayerChevronDownIcon(color = Color.White, size = 20.dp)
+                        PlayerChevronDownIcon(color = Color.White, size = if (isCarEdition) 24.dp else 20.dp)
                     }
                     if (isCarEdition) {
                         Box(
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(topBarBtnSize)
                                 .clip(CircleShape)
                                 .background(Color(0x1F00D4A0))
                                 .border(1.dp, Color(0x4D00D4A0), CircleShape)
                                 .clickable(onClick = onGoHome),
                             contentAlignment = Alignment.Center
                         ) {
-                            HeaderHomeIcon(color = ColorTurquoise, size = 18.dp)
+                            HeaderHomeIcon(color = ColorTurquoise, size = 22.dp)
                         }
                     }
                 }
@@ -2570,32 +2578,32 @@ fun FullPlayerScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(topBarBtnSize)
                             .clip(CircleShape)
                             .background(outputContainer)
                             .border(1.dp, outputBorder, CircleShape)
                             .clickable(onClick = onOpenBluetoothDialog),
                         contentAlignment = Alignment.Center
                     ) {
-                        HeaderAudioOutputIcon(color = outputAccent, size = 18.dp)
+                        HeaderAudioOutputIcon(color = outputAccent, size = if (isCarEdition) 22.dp else 18.dp)
                     }
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(topBarBtnSize)
                             .clip(CircleShape)
                             .background(Color(0x16FFFFFF))
                             .border(1.dp, Color(0x1FFFFFFF), CircleShape)
                             .clickable(onClick = onMenuClick),
                         contentAlignment = Alignment.Center
                     ) {
-                        PlayerMoreDotsIcon(color = Color.White, vertical = true, size = 18.dp)
+                        PlayerMoreDotsIcon(color = Color.White, vertical = true, size = if (isCarEdition) 22.dp else 18.dp)
                     }
                 }
             }
 
             Spacer(Modifier.height(10.dp))
 
-            // 2. CLEAN SEGMENTED SWITCH: Обложка | Текст with smooth animated pill colors
+            // 2. CLEAN SEGMENTED SWITCH: Обложка/Визуал | Текст with smooth animated pill colors
             val coverActive = !isLyricsViewOpen
             val coverBg by animateColorAsState(
                 targetValue = if (coverActive) Color(0x2800D4A0) else Color.Transparent,
@@ -2634,22 +2642,33 @@ fun FullPlayerScreen(
                         .clickable {
                             if (isLyricsViewOpen) {
                                 onToggleLyricsView()
+                            } else if (isCarEdition) {
+                                carVisualizerMode = carVisualizerMode.next()
                             } else {
                                 onCycleCoverStyle()
                             }
                         }
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                        .padding(
+                            horizontal = if (isCarEdition) 20.dp else 16.dp,
+                            vertical = if (isCarEdition) 9.dp else 6.dp
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    PlayerCoverIcon(
-                        color = if (coverActive) ColorTurquoise else ColorTextMuted,
-                        size = 15.dp
-                    )
+                    if (!isCarEdition) {
+                        PlayerCoverIcon(
+                            color = if (coverActive) ColorTurquoise else ColorTextMuted,
+                            size = 15.dp
+                        )
+                    }
                     Text(
-                        text = if (coverActive) coverStyle.title else "Обложка",
+                        text = if (isCarEdition) {
+                            if (coverActive) "Визуал · ${carVisualizerMode.label}" else "Визуал"
+                        } else {
+                            if (coverActive) coverStyle.title else "Обложка"
+                        },
                         color = if (coverActive) Color.White else ColorTextMuted,
-                        fontSize = 12.sp,
+                        fontSize = if (isCarEdition) 13.5.sp else 12.sp,
                         fontWeight = if (coverActive) FontWeight.SemiBold else FontWeight.Medium,
                         maxLines = 1
                     )
@@ -2663,25 +2682,28 @@ fun FullPlayerScreen(
                         .clickable {
                             if (!isLyricsViewOpen) onToggleLyricsView()
                         }
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                        .padding(
+                            horizontal = if (isCarEdition) 20.dp else 16.dp,
+                            vertical = if (isCarEdition) 9.dp else 6.dp
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     PlayerLyricsIcon(
                         color = if (isLyricsViewOpen) Color(0xFF7DD3FC) else ColorTextMuted,
-                        size = 15.dp
+                        size = if (isCarEdition) 17.dp else 15.dp
                     )
                     Text(
                         text = "Текст",
                         color = if (isLyricsViewOpen) Color.White else ColorTextMuted,
-                        fontSize = 12.sp,
+                        fontSize = if (isCarEdition) 13.5.sp else 12.sp,
                         fontWeight = if (isLyricsViewOpen) FontWeight.SemiBold else FontWeight.Medium,
                         maxLines = 1
                     )
                 }
             }
 
-            // 3. ENLARGED HERO STAGE: RESPONSIVE ARTWORK OR SYNCHRONIZED LYRICS with smooth transition
+            // 3. HERO STAGE: Multi-effect Visualizer (Car HU) or Artwork (Standard) / Synchronized Lyrics
             BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
@@ -2717,6 +2739,14 @@ fun FullPlayerScreen(
                             onSaveCustomLyrics = onSaveCustomLyrics,
                             onCloseLyrics = onToggleLyricsView
                         )
+                    } else if (isCarEdition) {
+                        com.tohsoft.music.ui.components.CarAudioVisualizerStage(
+                            isPlaying = isPlaying,
+                            progressFraction = progress,
+                            mode = carVisualizerMode,
+                            onModeChange = { carVisualizerMode = it },
+                            modifier = Modifier.fillMaxSize()
+                        )
                     } else {
                         AnimatedContent(
                             targetState = song,
@@ -2748,8 +2778,8 @@ fun FullPlayerScreen(
                 }
             }
 
-            // Optional inline status caption only when cover search returns feedback
-            if (coverSearchMessage.isNotBlank()) {
+            // Optional inline status caption only when cover search returns feedback (Standard edition)
+            if (!isCarEdition && coverSearchMessage.isNotBlank()) {
                 Text(
                     text = coverSearchMessage,
                     color = ColorTurquoise,
@@ -2773,7 +2803,7 @@ fun FullPlayerScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                        .padding(horizontal = if (isCarEdition) 10.dp else 16.dp, vertical = 14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     // Track title, artist (animated crossfade) & compact quality badge
@@ -2802,17 +2832,18 @@ fun FullPlayerScreen(
                                 Text(
                                     text = activeSong.title,
                                     color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 19.5.sp,
-                                    maxLines = 1,
+                                    fontWeight = if (isCarEdition) FontWeight.ExtraBold else FontWeight.Bold,
+                                    fontSize = if (isCarEdition) 25.sp else 19.5.sp,
+                                    lineHeight = if (isCarEdition) 29.sp else 23.sp,
+                                    maxLines = if (isCarEdition) 2 else 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                Spacer(Modifier.height(2.dp))
+                                Spacer(Modifier.height(if (isCarEdition) 4.dp else 2.dp))
                                 Text(
                                     text = activeSong.artist,
-                                    color = ColorTextMuted,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.Medium,
+                                    color = if (isCarEdition) Color(0xFFE2E8F0) else ColorTextMuted,
+                                    fontSize = if (isCarEdition) 17.sp else 13.5.sp,
+                                    fontWeight = if (isCarEdition) FontWeight.SemiBold else FontWeight.Medium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -2828,21 +2859,26 @@ fun FullPlayerScreen(
                             Text(
                                 text = "Hi-Res · EQ",
                                 color = ColorTurquoise,
-                                fontSize = 10.5.sp,
+                                fontSize = if (isCarEdition) 12.5.sp else 10.5.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                modifier = Modifier.padding(
+                                    horizontal = if (isCarEdition) 13.dp else 9.dp,
+                                    vertical = if (isCarEdition) 9.dp else 5.dp
+                                )
                             )
                         }
                     }
 
                     Spacer(Modifier.height(8.dp))
 
-                    // Slim live waveform visualizer
-                    com.tohsoft.music.ui.components.AudioWaveformVisualizer(
-                        isPlaying = isPlaying,
-                        progressFraction = progress,
-                        height = if (isLyricsViewOpen) 26.dp else 32.dp
-                    )
+                    // Slim live waveform visualizer (Standard edition always; Car edition only while reading lyrics since full-stage visualizer replaces cover art)
+                    if (!isCarEdition || isLyricsViewOpen) {
+                        com.tohsoft.music.ui.components.AudioWaveformVisualizer(
+                            isPlaying = isPlaying,
+                            progressFraction = progress,
+                            height = if (isLyricsViewOpen) 26.dp else 32.dp
+                        )
+                    }
 
                     // Seekbar + tabular timestamps
                     Slider(
@@ -2853,7 +2889,7 @@ fun FullPlayerScreen(
                         },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(24.dp),
+                            .height(if (isCarEdition) 32.dp else 24.dp),
                         colors = SliderDefaults.colors(
                             thumbColor = ColorTurquoise,
                             activeTrackColor = ColorTurquoise,
@@ -2902,6 +2938,16 @@ fun FullPlayerScreen(
                         label = "RepeatBg"
                     )
 
+                    val auxBtnSize = if (isCarEdition) 48.dp else 42.dp
+                    val auxIconSize = if (isCarEdition) 23.dp else 19.dp
+                    val auxDotSize = if (isCarEdition) 5.dp else 4.dp
+                    val skipBtnSize = if (isCarEdition) 58.dp else 48.dp
+                    val skipIconSize = if (isCarEdition) 28.dp else 23.dp
+                    val playOuterSize = if (isCarEdition) 84.dp else 72.dp
+                    val playInnerSize = if (isCarEdition) 74.dp else 62.dp
+                    val pauseIconSize = if (isCarEdition) 30.dp else 25.dp
+                    val playIconSize = if (isCarEdition) 32.dp else 27.dp
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -2910,7 +2956,7 @@ fun FullPlayerScreen(
                         // Shuffle
                         Box(
                             modifier = Modifier
-                                .size(42.dp)
+                                .size(auxBtnSize)
                                 .clip(CircleShape)
                                 .background(shuffleBg)
                                 .clickable(onClick = onToggleShuffle)
@@ -2918,7 +2964,7 @@ fun FullPlayerScreen(
                             Box(modifier = Modifier.align(Alignment.Center)) {
                                 HeaderShuffleIcon(
                                     color = if (isShuffle) ColorTurquoise else Color(0xFF94A3B8),
-                                    size = 19.dp
+                                    size = auxIconSize
                                 )
                             }
                             if (isShuffle) {
@@ -2926,7 +2972,7 @@ fun FullPlayerScreen(
                                     modifier = Modifier
                                         .align(Alignment.BottomCenter)
                                         .padding(bottom = 5.dp)
-                                        .size(4.dp)
+                                        .size(auxDotSize)
                                         .clip(CircleShape)
                                         .background(ColorTurquoise)
                                 )
@@ -2936,19 +2982,19 @@ fun FullPlayerScreen(
                         // Previous
                         Box(
                             modifier = Modifier
-                                .size(48.dp)
+                                .size(skipBtnSize)
                                 .clip(CircleShape)
                                 .background(Color(0x14FFFFFF))
                                 .clickable(onClick = onPrev),
                             contentAlignment = Alignment.Center
                         ) {
-                            PlayerPrevIcon(color = Color.White, size = 23.dp)
+                            PlayerPrevIcon(color = Color.White, size = skipIconSize)
                         }
 
                         // Primary Play / Pause Hero Button with morphing icon & spring scale
                         Box(
                             modifier = Modifier
-                                .size(72.dp)
+                                .size(playOuterSize)
                                 .graphicsLayer {
                                     scaleX = playBtnScale
                                     scaleY = playBtnScale
@@ -2960,7 +3006,7 @@ fun FullPlayerScreen(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(62.dp)
+                                    .size(playInnerSize)
                                     .shadow(
                                         elevation = 14.dp,
                                         shape = CircleShape,
@@ -2989,9 +3035,9 @@ fun FullPlayerScreen(
                                     label = "PlayPauseMorph"
                                 ) { playing ->
                                     if (playing) {
-                                        PlayerPauseIcon(color = Color(0xFF041016), size = 25.dp)
+                                        PlayerPauseIcon(color = Color(0xFF041016), size = pauseIconSize)
                                     } else {
-                                        PlayerPlayIcon(color = Color(0xFF041016), size = 27.dp)
+                                        PlayerPlayIcon(color = Color(0xFF041016), size = playIconSize)
                                     }
                                 }
                             }
@@ -3000,19 +3046,19 @@ fun FullPlayerScreen(
                         // Next
                         Box(
                             modifier = Modifier
-                                .size(48.dp)
+                                .size(skipBtnSize)
                                 .clip(CircleShape)
                                 .background(Color(0x14FFFFFF))
                                 .clickable(onClick = onNext),
                             contentAlignment = Alignment.Center
                         ) {
-                            PlayerNextIcon(color = Color.White, size = 23.dp)
+                            PlayerNextIcon(color = Color.White, size = skipIconSize)
                         }
 
                         // Repeat
                         Box(
                             modifier = Modifier
-                                .size(42.dp)
+                                .size(auxBtnSize)
                                 .clip(CircleShape)
                                 .background(repeatBg)
                                 .clickable(onClick = onToggleRepeat)
@@ -3021,7 +3067,7 @@ fun FullPlayerScreen(
                                 PlayerRepeatIcon(
                                     color = if (repeatActive) ColorTurquoise else Color(0xFF94A3B8),
                                     showOne = repeatMode == RepeatMode.ONE,
-                                    size = 19.dp
+                                    size = auxIconSize
                                 )
                             }
                             if (repeatActive) {
@@ -3029,7 +3075,7 @@ fun FullPlayerScreen(
                                     modifier = Modifier
                                         .align(Alignment.BottomCenter)
                                         .padding(bottom = 5.dp)
-                                        .size(4.dp)
+                                        .size(auxDotSize)
                                         .clip(CircleShape)
                                         .background(ColorTurquoise)
                                 )
@@ -3042,13 +3088,14 @@ fun FullPlayerScreen(
             Spacer(Modifier.height(10.dp))
 
             // 8. COMPACT 4-SLOT UTILITY DOCK (ZERO duplicates — secondary tools grouped in "Ещё")
+            val dockIconSize = if (isCarEdition) 22.dp else 18.dp
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(18.dp))
                     .background(Color(0x990D162C))
                     .border(1.dp, Color(0x1FFFFFFF), RoundedCornerShape(18.dp))
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                    .padding(horizontal = 6.dp, vertical = if (isCarEdition) 9.dp else 6.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -3058,7 +3105,7 @@ fun FullPlayerScreen(
                     modifier = Modifier.weight(1f),
                     onClick = onOpenEqualizer
                 ) {
-                    HeaderEqualizerIcon(color = ColorTurquoise, size = 18.dp)
+                    HeaderEqualizerIcon(color = ColorTurquoise, size = dockIconSize)
                 }
 
                 PlayerDockItem(
@@ -3069,7 +3116,7 @@ fun FullPlayerScreen(
                 ) {
                     PlayerClockIcon(
                         color = if (sleepTimerBadge != null) ColorTurquoise else Color(0xFFCBD5E1),
-                        size = 18.dp
+                        size = dockIconSize
                     )
                 }
 
@@ -3079,7 +3126,7 @@ fun FullPlayerScreen(
                     modifier = Modifier.weight(1f),
                     onClick = onOpenQueueClick
                 ) {
-                    PlayerQueueIcon(color = Color(0xFFCBD5E1), size = 18.dp)
+                    PlayerQueueIcon(color = Color(0xFFCBD5E1), size = dockIconSize)
                 }
 
                 PlayerDockItem(
@@ -3091,7 +3138,7 @@ fun FullPlayerScreen(
                     PlayerMoreDotsIcon(
                         color = if (hasActiveExtra) ColorTurquoise else Color(0xFFCBD5E1),
                         vertical = false,
-                        size = 18.dp
+                        size = dockIconSize
                     )
                 }
             }
@@ -3255,43 +3302,45 @@ private fun FullPlayerToolsSheet(
                 }
             }
 
-            // Cover Style Section
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Стиль визуализации",
-                    color = ColorTextMuted,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    CoverStyle.values().forEach { style ->
-                        val selected = !isLyricsViewOpen && style == coverStyle
-                        Surface(
-                            shape = RoundedCornerShape(11.dp),
-                            color = if (selected) ColorTurquoise else Color(0xFF16203B),
-                            border = BorderStroke(
-                                1.dp,
-                                if (selected) ColorTurquoise else Color(0x22FFFFFF)
-                            ),
-                            modifier = Modifier.clickable { onSelectCoverStyle(style) }
-                        ) {
-                            Text(
-                                text = style.title,
-                                color = if (selected) Color(0xFF05130E) else Color(0xFFE2E8F0),
-                                fontSize = 12.5.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp)
-                            )
+            // Cover Style Section (Standard edition only — Car edition replaces cover art with full-stage visualizer)
+            if (!com.tohsoft.music.BuildConfig.IS_CAR_EDITION) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Стиль визуализации",
+                        color = ColorTextMuted,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CoverStyle.values().forEach { style ->
+                            val selected = !isLyricsViewOpen && style == coverStyle
+                            Surface(
+                                shape = RoundedCornerShape(11.dp),
+                                color = if (selected) ColorTurquoise else Color(0xFF16203B),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (selected) ColorTurquoise else Color(0x22FFFFFF)
+                                ),
+                                modifier = Modifier.clickable { onSelectCoverStyle(style) }
+                            ) {
+                                Text(
+                                    text = style.title,
+                                    color = if (selected) Color(0xFF05130E) else Color(0xFFE2E8F0),
+                                    fontSize = 12.5.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp)
+                                )
+                            }
                         }
                     }
                 }
-            }
 
-            HorizontalDivider(color = Color(0x18FFFFFF))
+                HorizontalDivider(color = Color(0x18FFFFFF))
+            }
 
             // Playback controls grouped inside sheet
             Row(
@@ -3385,14 +3434,16 @@ private fun FullPlayerToolsSheet(
                 ) {
                     HeaderAudioOutputIcon(color = outputAccent, size = 18.dp)
                 }
-                HorizontalDivider(color = Color(0x14FFFFFF), modifier = Modifier.padding(horizontal = 14.dp))
-                PlayerSheetRow(
-                    title = if (isSearchingCover) "Поиск обложки…" else "Найти обложку",
-                    subtitle = "Обновить изображение трека из сети",
-                    accentColor = ColorTurquoise,
-                    onClick = onSearchCover
-                ) {
-                    HeaderSearchIcon(color = Color(0xFFCBD5E1), size = 18.dp)
+                if (!com.tohsoft.music.BuildConfig.IS_CAR_EDITION) {
+                    HorizontalDivider(color = Color(0x14FFFFFF), modifier = Modifier.padding(horizontal = 14.dp))
+                    PlayerSheetRow(
+                        title = if (isSearchingCover) "Поиск обложки…" else "Найти обложку",
+                        subtitle = "Обновить изображение трека из сети",
+                        accentColor = ColorTurquoise,
+                        onClick = onSearchCover
+                    ) {
+                        HeaderSearchIcon(color = Color(0xFFCBD5E1), size = 18.dp)
+                    }
                 }
                 HorizontalDivider(color = Color(0x14FFFFFF), modifier = Modifier.padding(horizontal = 14.dp))
                 PlayerSheetRow(
@@ -3513,7 +3564,6 @@ fun SettingsTabContent(
     onRateApp: () -> Unit = {},
     onShareApp: () -> Unit = {},
     onToggleParametricMode: (Boolean) -> Unit = {},
-    onToggleAutoEq: (Boolean) -> Unit = {},
     onPreampChange: (Float) -> Unit = {},
     onToggleLimiter: (Boolean) -> Unit = {},
     onTrebleChange: (Int) -> Unit = {},
@@ -3694,15 +3744,17 @@ fun SettingsTabContent(
                 Spacer(Modifier.height(12.dp))
                 Button(
                     onClick = onOpenYandexModal,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(if (com.tohsoft.music.BuildConfig.IS_CAR_EDITION) 54.dp else 44.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = ColorYandexGold),
-                    shape = RoundedCornerShape(8.dp)
+                    shape = RoundedCornerShape(10.dp)
                 ) {
                     Text(
                         text = "Синхронизировать медиатеку",
                         color = Color.Black,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
+                        fontSize = if (com.tohsoft.music.BuildConfig.IS_CAR_EDITION) 15.sp else 13.sp
                     )
                 }
             }
@@ -4347,6 +4399,7 @@ fun YandexSyncModal(
     var downloadOffline by remember { mutableStateOf(false) }
     var showYandexWebView by remember { mutableStateOf(false) }
     var forceFreshLogin by remember { mutableStateOf(false) }
+    val isCar = com.tohsoft.music.BuildConfig.IS_CAR_EDITION
     val busy = isSyncing || isDownloadingPlaylist || !loadingPlaylistKey.isNullOrBlank()
 
     if (showYandexWebView) {
@@ -4406,9 +4459,9 @@ fun YandexSyncModal(
                             text = "⚡ Потоково (сеть)",
                             color = if (!downloadOffline) ColorTurquoise else ColorTextMuted,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 11.sp,
+                            fontSize = if (isCar) 13.sp else 11.sp,
                             textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp)
+                            modifier = Modifier.padding(vertical = if (isCar) 13.dp else 8.dp, horizontal = 6.dp)
                         )
                     }
                     Surface(
@@ -4423,9 +4476,9 @@ fun YandexSyncModal(
                             text = "💾 Скачать MP3",
                             color = if (downloadOffline) ColorYandexGold else ColorTextMuted,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 11.sp,
+                            fontSize = if (isCar) 13.sp else 11.sp,
                             textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp)
+                            modifier = Modifier.padding(vertical = if (isCar) 13.dp else 8.dp, horizontal = 6.dp)
                         )
                     }
                 }
@@ -4437,32 +4490,36 @@ fun YandexSyncModal(
                         showYandexWebView = true
                     },
                     enabled = !busy,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(if (isCar) 56.dp else 44.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = ColorYandexGold),
                     shape = RoundedCornerShape(10.dp)
                 ) {
                     Text(
                         "🟡 Войти через Яндекс ID (авто-токен)",
                         color = Color.Black,
-                        fontSize = 13.sp,
+                        fontSize = if (isCar) 15.sp else 13.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(if (isCar) 8.dp else 6.dp))
                 OutlinedButton(
                     onClick = {
                         forceFreshLogin = true
                         showYandexWebView = true
                     },
                     enabled = !busy,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(if (isCar) 50.dp else 40.dp),
                     border = BorderStroke(1.dp, ColorYandexGold.copy(alpha = 0.5f)),
                     shape = RoundedCornerShape(10.dp)
                 ) {
                     Text(
                         "🔄 Войти под другим аккаунтом (сброс cookies)",
                         color = ColorYandexGold,
-                        fontSize = 11.sp,
+                        fontSize = if (isCar) 13.sp else 11.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
@@ -4528,12 +4585,13 @@ fun YandexSyncModal(
                     TextButton(
                         onClick = { onLoadPlaylists(tokenInput) },
                         enabled = !busy && !isLoadingPlaylists,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        modifier = if (isCar) Modifier.height(44.dp) else Modifier,
+                        contentPadding = PaddingValues(horizontal = if (isCar) 12.dp else 8.dp, vertical = 2.dp)
                     ) {
                         Text(
                             if (isLoadingPlaylists) "Загрузка..." else "Обновить список",
                             color = ColorTurquoise,
-                            fontSize = 11.sp,
+                            fontSize = if (isCar) 13.5.sp else 11.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
@@ -4562,7 +4620,9 @@ fun YandexSyncModal(
                     Button(
                         onClick = { onPlayPlaylistOnlineByUrl(playlistUrlInput, tokenInput) },
                         enabled = !busy && playlistUrlInput.isNotBlank(),
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(if (isCar) 52.dp else 40.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = ColorYandexGold),
                         shape = RoundedCornerShape(10.dp),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
@@ -4570,14 +4630,16 @@ fun YandexSyncModal(
                         Text(
                             if (!loadingPlaylistKey.isNullOrBlank()) "Загрузка..." else "▶ Слушать",
                             color = Color.Black,
-                            fontSize = 12.sp,
+                            fontSize = if (isCar) 14.5.sp else 12.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
                     OutlinedButton(
                         onClick = { onDownloadPlaylistByUrl(playlistUrlInput, tokenInput) },
                         enabled = !busy && playlistUrlInput.isNotBlank(),
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(if (isCar) 52.dp else 40.dp),
                         border = BorderStroke(1.dp, ColorTurquoise.copy(alpha = 0.65f)),
                         shape = RoundedCornerShape(10.dp),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
@@ -4585,18 +4647,19 @@ fun YandexSyncModal(
                         Text(
                             if (isDownloadingPlaylist) "Скачивание..." else "⬇ Скачать",
                             color = ColorTurquoise,
-                            fontSize = 12.sp,
+                            fontSize = if (isCar) 14.5.sp else 12.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
                     if (isDownloadingPlaylist) {
                         OutlinedButton(
                             onClick = onCancelPlaylistDownload,
+                            modifier = Modifier.height(if (isCar) 52.dp else 40.dp),
                             border = BorderStroke(1.dp, Color(0xFFF87171)),
                             shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                         ) {
-                            Text("Стоп", color = Color(0xFFF87171), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text("Стоп", color = Color(0xFFF87171), fontSize = if (isCar) 14.sp else 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -4690,9 +4753,9 @@ fun YandexSyncModal(
                                         onClick = { onPlayPlaylistOnline(pl, tokenInput) },
                                         enabled = !busy,
                                         colors = ButtonDefaults.buttonColors(containerColor = accentColor),
-                                        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp),
-                                        shape = RoundedCornerShape(8.dp),
-                                        modifier = Modifier.height(30.dp)
+                                        contentPadding = PaddingValues(horizontal = if (isCar) 14.dp else 9.dp, vertical = 4.dp),
+                                        shape = RoundedCornerShape(if (isCar) 10.dp else 8.dp),
+                                        modifier = Modifier.height(if (isCar) 46.dp else 30.dp)
                                     ) {
                                         Text(
                                             text = when {
@@ -4701,20 +4764,22 @@ fun YandexSyncModal(
                                                 else -> "▶ Онлайн"
                                             },
                                             color = Color.Black,
-                                            fontSize = 10.5.sp,
+                                            fontSize = if (isCar) 13.sp else 10.5.sp,
                                             fontWeight = FontWeight.Bold
                                         )
                                     }
-                                    Spacer(Modifier.width(5.dp))
+                                    Spacer(Modifier.width(if (isCar) 8.dp else 5.dp))
                                     OutlinedButton(
                                         onClick = { onDownloadPlaylist(pl, tokenInput) },
                                         enabled = !busy,
                                         border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                        shape = RoundedCornerShape(8.dp),
-                                        modifier = Modifier.height(30.dp).defaultMinSize(minWidth = 34.dp)
+                                        contentPadding = PaddingValues(horizontal = if (isCar) 12.dp else 8.dp, vertical = 4.dp),
+                                        shape = RoundedCornerShape(if (isCar) 10.dp else 8.dp),
+                                        modifier = Modifier
+                                            .height(if (isCar) 46.dp else 30.dp)
+                                            .defaultMinSize(minWidth = if (isCar) 48.dp else 34.dp)
                                     ) {
-                                        Text("⬇", color = accentColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        Text("⬇", color = accentColor, fontSize = if (isCar) 16.sp else 12.sp, fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
@@ -4754,19 +4819,28 @@ fun YandexSyncModal(
             Button(
                 onClick = { onSync(tokenInput, downloadOffline) },
                 enabled = !busy,
+                modifier = if (isCar) Modifier.height(50.dp) else Modifier,
                 colors = ButtonDefaults.buttonColors(containerColor = ColorYandexGold)
             ) {
                 Text(
                     text = if (isSyncing) "Загрузка..." else if (downloadOffline) "Скачать все" else "Подключить все",
                     color = Color.Black,
+                    fontSize = if (isCar) 14.5.sp else 14.sp,
                     fontWeight = FontWeight.Bold
                 )
             }
         },
         dismissButton = {
             if (!busy) {
-                TextButton(onClick = onDismiss) {
-                    Text("Закрыть", color = ColorTextMuted)
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = if (isCar) Modifier.height(50.dp) else Modifier
+                ) {
+                    Text(
+                        "Закрыть",
+                        color = ColorTextMuted,
+                        fontSize = if (isCar) 14.5.sp else 14.sp
+                    )
                 }
             }
         }
@@ -6149,6 +6223,7 @@ fun PlaylistsTabContent(
     onPlayYandexPlaylistOnline: (com.tohsoft.music.data.yandex.YandexPlaylistSummary) -> Unit = {},
     onOpenYandexModal: () -> Unit = {}
 ) {
+    val isCar = com.tohsoft.music.BuildConfig.IS_CAR_EDITION
     if (selectedPlaylistId != null) {
         val pl = playlists.find { it.id == selectedPlaylistId }
         val plSongs = pl?.songIds?.mapNotNull { id -> allSongs.find { it.id == id } } ?: emptyList()
@@ -6172,21 +6247,34 @@ fun PlaylistsTabContent(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.clickable { onSelectPlaylist(null) }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isCar) Color(0x1E00C996) else Color.Transparent,
+                    border = if (isCar) BorderStroke(1.dp, Color(0x5500C996)) else null,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onSelectPlaylist(null) }
                 ) {
-                    Text("← ", color = ColorTurquoise, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                    Text("Все плейлисты", color = ColorTurquoise, fontSize = 13.sp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(
+                            horizontal = if (isCar) 14.dp else 2.dp,
+                            vertical = if (isCar) 10.dp else 4.dp
+                        )
+                    ) {
+                        Text("← ", color = ColorTurquoise, fontWeight = FontWeight.Bold, fontSize = if (isCar) 19.sp else 16.sp)
+                        Text("Все плейлисты", color = ColorTurquoise, fontWeight = if (isCar) FontWeight.Bold else FontWeight.Normal, fontSize = if (isCar) 15.sp else 13.sp)
+                    }
                 }
 
                 Button(
                     onClick = { pl?.let { onPlayPlaylist(it.id) } },
                     colors = ButtonDefaults.buttonColors(containerColor = ColorTurquoise),
                     shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    modifier = if (isCar) Modifier.height(50.dp) else Modifier,
+                    contentPadding = PaddingValues(horizontal = if (isCar) 18.dp else 12.dp, vertical = if (isCar) 10.dp else 6.dp)
                 ) {
-                    Text("▶ Слушать плейлист", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text("▶ Слушать плейлист", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = if (isCar) 14.5.sp else 12.sp)
                 }
             }
 
@@ -6281,22 +6369,22 @@ fun PlaylistsTabContent(
                                     model = song.coverUrl,
                                     contentDescription = null,
                                     modifier = Modifier
-                                        .size(42.dp)
+                                        .size(if (isCar) 50.dp else 42.dp)
                                         .clip(RoundedCornerShape(8.dp)),
                                     contentScale = ContentScale.Crop
                                 )
                                 Spacer(Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(song.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
-                                    Text(song.artist, color = ColorTextMuted, fontSize = 11.sp, maxLines = 1)
+                                    Text(song.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = if (isCar) 15.5.sp else 13.sp, maxLines = 1)
+                                    Text(song.artist, color = if (isCar) Color(0xFFCBD5E1) else ColorTextMuted, fontSize = if (isCar) 13.sp else 11.sp, maxLines = 1)
                                 }
                                 IconButton(
                                     onClick = { pl?.let { onRemoveSongFromPlaylist(it.id, song.id) } },
-                                    modifier = Modifier.size(32.dp)
+                                    modifier = Modifier.size(if (isCar) 46.dp else 32.dp)
                                 ) {
-                                    Text("✕", color = Color(0xFFEF4444), fontSize = 13.sp)
+                                    Text("✕", color = Color(0xFFEF4444), fontSize = if (isCar) 17.sp else 13.sp)
                                 }
-                                Text(song.durationFormatted, color = ColorTextMuted, fontSize = 11.sp)
+                                Text(song.durationFormatted, color = ColorTextMuted, fontSize = if (isCar) 13.sp else 11.sp)
                             }
                         }
                     }
@@ -6309,7 +6397,7 @@ fun PlaylistsTabContent(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(if (isCar) 12.dp else 10.dp)
         ) {
             item {
                 // Большая заметная кнопка "Создать новый плейлист"
@@ -6317,14 +6405,14 @@ fun PlaylistsTabContent(
                     onClick = onOpenCreatePlaylist,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(54.dp),
+                        .height(if (isCar) 66.dp else 54.dp),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = ColorTurquoise)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("➕", fontSize = 16.sp)
+                        Text("➕", fontSize = if (isCar) 19.sp else 16.sp)
                         Spacer(Modifier.width(8.dp))
-                        Text("СОЗДАТЬ НОВЫЙ ПЛЕЙЛИСТ", color = Color.Black, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                        Text("СОЗДАТЬ НОВЫЙ ПЛЕЙЛИСТ", color = Color.Black, fontWeight = FontWeight.ExtraBold, fontSize = if (isCar) 16.sp else 14.sp)
                     }
                 }
             }
@@ -6423,33 +6511,51 @@ fun PlaylistsTabContent(
                         Text(
                             text = "🟡 ЯНДЕКС МУЗЫКА · ОНЛАЙН",
                             color = ColorYandexGold,
-                            fontSize = 11.sp,
+                            fontSize = if (isCar) 13.5.sp else 11.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(if (isCar) 10.dp else 10.dp)
                         ) {
-                            Text(
-                                text = if (isLoadingYandexPlaylists) "Загрузка..." else "Обновить",
-                                color = ColorTurquoise,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isCar) Color(0x1E00C996) else Color.Transparent,
+                                border = if (isCar) BorderStroke(1.dp, Color(0x5500C996)) else null,
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
+                                    .clip(RoundedCornerShape(10.dp))
                                     .clickable(enabled = !isLoadingYandexPlaylists) { onLoadYandexPlaylists() }
-                                    .padding(horizontal = 4.dp, vertical = 2.dp)
-                            )
-                            Text(
-                                text = "Все →",
-                                color = ColorTextMuted,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
+                            ) {
+                                Text(
+                                    text = if (isLoadingYandexPlaylists) "Загрузка..." else "Обновить",
+                                    color = ColorTurquoise,
+                                    fontSize = if (isCar) 13.5.sp else 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(
+                                        horizontal = if (isCar) 14.dp else 4.dp,
+                                        vertical = if (isCar) 9.dp else 2.dp
+                                    )
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isCar) Color(0x1EFFCC00) else Color.Transparent,
+                                border = if (isCar) BorderStroke(1.dp, Color(0x55FFCC00)) else null,
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
+                                    .clip(RoundedCornerShape(10.dp))
                                     .clickable { onOpenYandexModal() }
-                                    .padding(horizontal = 4.dp, vertical = 2.dp)
-                            )
+                            ) {
+                                Text(
+                                    text = "Все →",
+                                    color = if (isCar) ColorYandexGold else ColorTextMuted,
+                                    fontSize = if (isCar) 13.5.sp else 11.sp,
+                                    fontWeight = if (isCar) FontWeight.Bold else FontWeight.Medium,
+                                    modifier = Modifier.padding(
+                                        horizontal = if (isCar) 14.dp else 4.dp,
+                                        vertical = if (isCar) 9.dp else 2.dp
+                                    )
+                                )
+                            }
                         }
                     }
                     if (yandexPlaylists.isNotEmpty()) {
@@ -6473,19 +6579,19 @@ fun PlaylistsTabContent(
                                         if (isActive) accent else accent.copy(alpha = 0.32f)
                                     ),
                                     modifier = Modifier
-                                        .width(176.dp)
+                                        .width(if (isCar) 226.dp else 176.dp)
                                         .clip(RoundedCornerShape(14.dp))
                                         .clickable(enabled = loadingYandexPlaylistKey == null) {
                                             onPlayYandexPlaylistOnline(pl)
                                         }
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(9.dp),
+                                        modifier = Modifier.padding(if (isCar) 12.dp else 9.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Box(
                                             modifier = Modifier
-                                                .size(44.dp)
+                                                .size(if (isCar) 54.dp else 44.dp)
                                                 .clip(RoundedCornerShape(9.dp))
                                                 .background(
                                                     Brush.linearGradient(
@@ -6510,19 +6616,19 @@ fun PlaylistsTabContent(
                                                         .background(Color(0x88000000)),
                                                     contentAlignment = Alignment.Center
                                                 ) {
-                                                    PlayerPlayIcon(color = accent, size = 16.dp)
+                                                    PlayerPlayIcon(color = accent, size = if (isCar) 20.dp else 16.dp)
                                                 }
                                             } else if (coverUrl.isNullOrBlank()) {
-                                                PlayerPlayIcon(color = Color.White, size = 16.dp)
+                                                PlayerPlayIcon(color = Color.White, size = if (isCar) 20.dp else 16.dp)
                                             }
                                         }
-                                        Spacer(Modifier.width(9.dp))
+                                        Spacer(Modifier.width(if (isCar) 11.dp else 9.dp))
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
                                                 text = pl.title,
                                                 color = if (isActive) accent else Color.White,
                                                 fontWeight = FontWeight.Bold,
-                                                fontSize = 12.sp,
+                                                fontSize = if (isCar) 14.5.sp else 12.sp,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
@@ -6535,7 +6641,7 @@ fun PlaylistsTabContent(
                                             Text(
                                                 text = subText,
                                                 color = if (isActive || isLoading) accent else ColorTextMuted,
-                                                fontSize = 10.sp,
+                                                fontSize = if (isCar) 12.sp else 10.sp,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
@@ -6555,7 +6661,7 @@ fun PlaylistsTabContent(
                                 .clickable { onOpenYandexModal() }
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier.padding(horizontal = if (isCar) 14.dp else 12.dp, vertical = if (isCar) 14.dp else 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
@@ -6564,17 +6670,26 @@ fun PlaylistsTabContent(
                                     } else {
                                         "Нажмите, чтобы загрузить «Плейлист дня», «Премьеру», «Дежавю» и слушать онлайн"
                                     },
-                                    color = ColorTextMuted,
-                                    fontSize = 11.sp,
+                                    color = if (isCar) Color(0xFFCBD5E1) else ColorTextMuted,
+                                    fontSize = if (isCar) 13.sp else 11.sp,
                                     modifier = Modifier.weight(1f)
                                 )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = "Открыть",
-                                    color = ColorYandexGold,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
+                                Spacer(Modifier.width(10.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (isCar) ColorYandexGold else Color.Transparent
+                                ) {
+                                    Text(
+                                        text = "Открыть",
+                                        color = if (isCar) Color.Black else ColorYandexGold,
+                                        fontSize = if (isCar) 13.5.sp else 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(
+                                            horizontal = if (isCar) 14.dp else 0.dp,
+                                            vertical = if (isCar) 9.dp else 0.dp
+                                        )
+                                    )
+                                }
                             }
                         }
                     }
@@ -6592,26 +6707,26 @@ fun PlaylistsTabContent(
                         .clickable { onSelectPlaylist(pl.id) }
                 ) {
                     Row(
-                        modifier = Modifier.padding(12.dp),
+                        modifier = Modifier.padding(if (isCar) 14.dp else 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(46.dp)
+                                .size(if (isCar) 54.dp else 46.dp)
                                 .background(Color(0x2200C996), RoundedCornerShape(12.dp)),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(pl.icon, fontSize = 24.sp)
+                            Text(pl.icon, fontSize = if (isCar) 27.sp else 24.sp)
                         }
 
                         Spacer(Modifier.width(12.dp))
 
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(pl.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text(pl.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = if (isCar) 16.sp else 14.sp)
                             Text(
                                 "$trackCount " + if (trackCount == 1) "трек" else if (trackCount in 2..4) "трека" else "треков",
                                 color = ColorTurquoise,
-                                fontSize = 11.sp,
+                                fontSize = if (isCar) 13.sp else 11.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
@@ -6619,19 +6734,20 @@ fun PlaylistsTabContent(
                         Button(
                             onClick = { onPlayPlaylist(pl.id) },
                             colors = ButtonDefaults.buttonColors(containerColor = ColorTurquoise),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = if (isCar) Modifier.height(48.dp) else Modifier,
+                            contentPadding = PaddingValues(horizontal = if (isCar) 16.dp else 10.dp, vertical = if (isCar) 10.dp else 6.dp)
                         ) {
-                            Text("▶ Играть", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                            Text("▶ Играть", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = if (isCar) 14.sp else 11.sp)
                         }
 
-                        Spacer(Modifier.width(4.dp))
+                        Spacer(Modifier.width(if (isCar) 8.dp else 4.dp))
 
                         IconButton(
                             onClick = { onDeletePlaylist(pl.id) },
-                            modifier = Modifier.size(32.dp)
+                            modifier = Modifier.size(if (isCar) 46.dp else 32.dp)
                         ) {
-                            Text("✕", color = Color(0xFF64748B), fontSize = 13.sp)
+                            Text("✕", color = if (isCar) Color(0xFF94A3B8) else Color(0xFF64748B), fontSize = if (isCar) 17.sp else 13.sp)
                         }
                     }
                 }

@@ -218,13 +218,13 @@ fun CarVoiceOverlayHost(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 14.dp, bottom = 296.dp)
-                .size(64.dp)
+                .padding(end = 14.dp, bottom = 330.dp)
+                .size(68.dp)
         ) {
             if (voiceState.isListening) {
                 Box(
                     modifier = Modifier
-                        .size(64.dp)
+                        .size(68.dp)
                         .graphicsLayer {
                             scaleX = pulseScale
                             scaleY = pulseScale
@@ -244,7 +244,7 @@ fun CarVoiceOverlayHost(
                 ),
                 color = Color.Transparent,
                 modifier = Modifier
-                    .size(56.dp)
+                    .size(60.dp)
                     .clip(CircleShape)
                     .background(
                         Brush.linearGradient(
@@ -261,7 +261,7 @@ fun CarVoiceOverlayHost(
                 Box(contentAlignment = Alignment.Center) {
                     CarMicVectorIcon(
                         color = if (voiceState.isListening) Color(0xFF041219) else Color(0xFF00D4A0),
-                        modifier = Modifier.size(25.dp)
+                        modifier = Modifier.size(27.dp)
                     )
                 }
             }

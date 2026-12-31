@@ -131,7 +131,6 @@ data class PlayerUiState(
     val isEqualizerOpen: Boolean = false,
     val isEqEnabled: Boolean = true,
     val isParametricMode: Boolean = false,
-    val isAutoEqEnabled: Boolean = false,
     val eqPreampDb: Float = 0.0f,
     val isLimiterEnabled: Boolean = true,
     val trebleLevel: Int = 35,
@@ -1187,7 +1186,6 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             ?.takeIf { it.size == 10 }
             ?: defaultPresetObj?.bands
             ?: listOf(0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-        val savedAutoEq = prefs.getBoolean(com.tohsoft.music.util.EqBassPolicy.KEY_AUTO_EQ_ENABLED, false)
         hasUserCustomizedBass = prefs.getBoolean(com.tohsoft.music.util.EqBassPolicy.KEY_USER_CUSTOMIZED_BASS, false)
         val hasStoredBass = prefs.contains(GlobalEqualizerService.KEY_EQ_BASS)
         val storedBassRaw = prefs.getInt(GlobalEqualizerService.KEY_EQ_BASS, com.tohsoft.music.util.EqBassPolicy.DEFAULT_BASS_PERCENT)
@@ -1235,7 +1233,6 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 streamCacheLimitMb = savedCacheLimit,
                 isGlobalEqForExternalEnabled = savedGlobalEq,
                 isEqEnabled = savedEqEnabled,
-                isAutoEqEnabled = savedAutoEq,
                 activeEqPreset = savedEqPreset,
                 eqBands = savedBands,
                 bassBoost = savedBass,
@@ -2126,10 +2123,6 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             )
 
             persistPlaybackSnapshotNow()
-
-            if (_uiState.value.isAutoEqEnabled && _uiState.value.isEqEnabled) {
-                autoApplyEqPresetForSong(updatedSong)
-            }
         } catch (e: Throwable) {
             e.printStackTrace()
             _uiState.update {
@@ -3178,51 +3171,6 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             TrackSortMode.FOLDER -> list.sortedWith(compareBy({ it.folderName.lowercase() }, { it.title.lowercase() }))
             TrackSortMode.DURATION -> list.sortedByDescending { it.durationMs }
             TrackSortMode.MOST_PLAYED -> list.sortedWith(compareByDescending<Song> { it.playCount }.thenBy { it.title.lowercase() })
-        }
-    }
-
-    private fun autoApplyEqPresetForSong(song: Song) {
-        val allPresets = EqualizerManager.PRESETS
-        val query = (song.genre + " " + song.folder + " " + song.title + " " + song.recommendedPreset).lowercase()
-        val matched = when {
-            query.contains("synthwave") || query.contains("cyberpunk") || query.contains("edm") || query.contains("club") ->
-                allPresets.firstOrNull { it.name.contains("Electronic") }
-            query.contains("metal") || query.contains("heavy") ->
-                allPresets.firstOrNull { it.name.contains("Heavy Metal") }
-            query.contains("rock") ->
-                allPresets.firstOrNull { it.name.contains("Rock") }
-            query.contains("phonk") || query.contains("drift") ->
-                allPresets.firstOrNull { it.name.contains("Phonk") }
-            query.contains("drum & bass") || query.contains("dnb") ->
-                allPresets.firstOrNull { it.name.contains("Drum & Bass") }
-            query.contains("techno") || query.contains("acid") ->
-                allPresets.firstOrNull { it.name.contains("Peak-Time Techno") }
-            query.contains("trap") || query.contains("808") || query.contains("sub") ->
-                allPresets.firstOrNull { it.name.contains("Deep Sub-Bass") }
-            query.contains("hip-hop") || query.contains("rap") || query.contains("рэп") ->
-                allPresets.firstOrNull { it.name.contains("Hip-Hop") }
-            query.contains("lofi") || query.contains("chill") || query.contains("lounge") ->
-                allPresets.firstOrNull { it.name.contains("Lounge") }
-            query.contains("acoustic") || query.contains("vocal") ->
-                allPresets.firstOrNull { it.name.contains("Acoustic") }
-            query.contains("jazz") || query.contains("blues") ->
-                allPresets.firstOrNull { it.name.contains("Jazz") }
-            query.contains("classic") || query.contains("symphony") ->
-                allPresets.firstOrNull { it.name.contains("Classical") }
-            query.contains("pop") ->
-                allPresets.firstOrNull { it.name.contains("Pop") }
-            else -> allPresets.firstOrNull { it.name.contains("Harman") } ?: allPresets[0]
-        }
-        matched?.let {
-            applyEqPreset(it.name, isAutomatic = true)
-        }
-    }
-
-    fun toggleAutoEq(enabled: Boolean) {
-        prefs.edit().putBoolean(com.tohsoft.music.util.EqBassPolicy.KEY_AUTO_EQ_ENABLED, enabled).apply()
-        _uiState.update { it.copy(isAutoEqEnabled = enabled) }
-        if (enabled && _uiState.value.currentSong != null) {
-            autoApplyEqPresetForSong(_uiState.value.currentSong!!)
         }
     }
 

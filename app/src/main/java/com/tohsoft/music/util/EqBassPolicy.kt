@@ -7,7 +7,6 @@ package com.tohsoft.music.util
 object EqBassPolicy {
     const val DEFAULT_BASS_PERCENT = 15
     const val LEGACY_BUGGY_DEFAULT_BASS = 45
-    const val KEY_AUTO_EQ_ENABLED = "eq_auto_enabled"
     const val KEY_USER_CUSTOMIZED_BASS = "eq_user_customized_bass"
 
     /**
