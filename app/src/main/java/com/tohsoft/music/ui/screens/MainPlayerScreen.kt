@@ -2642,10 +2642,8 @@ fun FullPlayerScreen(
                         .clickable {
                             if (isLyricsViewOpen) {
                                 onToggleLyricsView()
-                            } else if (isCarEdition) {
-                                carVisualizerMode = carVisualizerMode.next()
                             } else {
-                                onCycleCoverStyle()
+                                carVisualizerMode = carVisualizerMode.next()
                             }
                         }
                         .padding(
@@ -2655,18 +2653,8 @@ fun FullPlayerScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    if (!isCarEdition) {
-                        PlayerCoverIcon(
-                            color = if (coverActive) ColorTurquoise else ColorTextMuted,
-                            size = 15.dp
-                        )
-                    }
                     Text(
-                        text = if (isCarEdition) {
-                            if (coverActive) "Визуал · ${carVisualizerMode.label}" else "Визуал"
-                        } else {
-                            if (coverActive) coverStyle.title else "Обложка"
-                        },
+                        text = if (coverActive) "Визуал · ${carVisualizerMode.label}" else "Визуал",
                         color = if (coverActive) Color.White else ColorTextMuted,
                         fontSize = if (isCarEdition) 13.5.sp else 12.sp,
                         fontWeight = if (coverActive) FontWeight.SemiBold else FontWeight.Medium,
@@ -2703,17 +2691,17 @@ fun FullPlayerScreen(
                 }
             }
 
-            // 3. HERO STAGE: Multi-effect Visualizer (Car HU) or Artwork (Standard) / Synchronized Lyrics
-            BoxWithConstraints(
+            // 3. HERO STAGE: Multi-effect Visualizer (Standard & Car HU) / Synchronized Lyrics
+            Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .padding(vertical = 8.dp),
                 contentAlignment = Alignment.Center
             ) {
-                val heroSize = minOf(maxWidth - 12.dp, maxHeight - 4.dp).coerceIn(210.dp, 312.dp)
                 AnimatedContent(
                     targetState = isLyricsViewOpen,
+                    modifier = Modifier.fillMaxSize(),
                     transitionSpec = {
                         (fadeIn(tween(280, easing = FastOutSlowInEasing)) +
                             scaleIn(initialScale = 0.94f, animationSpec = tween(280, easing = FastOutSlowInEasing)))
@@ -2739,7 +2727,7 @@ fun FullPlayerScreen(
                             onSaveCustomLyrics = onSaveCustomLyrics,
                             onCloseLyrics = onToggleLyricsView
                         )
-                    } else if (isCarEdition) {
+                    } else {
                         com.tohsoft.music.ui.components.CarAudioVisualizerStage(
                             isPlaying = isPlaying,
                             progressFraction = progress,
@@ -2747,50 +2735,8 @@ fun FullPlayerScreen(
                             onModeChange = { carVisualizerMode = it },
                             modifier = Modifier.fillMaxSize()
                         )
-                    } else {
-                        AnimatedContent(
-                            targetState = song,
-                            transitionSpec = {
-                                (fadeIn(tween(300, easing = FastOutSlowInEasing)) +
-                                    slideInHorizontally(tween(300, easing = FastOutSlowInEasing)) { it / 10 } +
-                                    scaleIn(initialScale = 0.94f, animationSpec = tween(300, easing = FastOutSlowInEasing)))
-                                    .togetherWith(
-                                        fadeOut(tween(200, easing = FastOutSlowInEasing)) +
-                                            slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { -it / 10 } +
-                                            scaleOut(targetScale = 0.96f, animationSpec = tween(200, easing = FastOutSlowInEasing))
-                                    )
-                            },
-                            contentKey = { it.id },
-                            label = "TrackCoverTransition"
-                        ) { activeSong ->
-                            PlayerCoverView(
-                                coverModel = activeSong.coverUrl ?: activeSong.albumArtUri,
-                                isPlaying = isPlaying,
-                                style = coverStyle,
-                                bassBoostGain = bassBoostGain,
-                                audioSessionId = audioSessionId,
-                                onBassBoostChange = onBassBoostChange,
-                                coverSize = heroSize,
-                                showBassControl = false
-                            )
-                        }
                     }
                 }
-            }
-
-            // Optional inline status caption only when cover search returns feedback (Standard edition)
-            if (!isCarEdition && coverSearchMessage.isNotBlank()) {
-                Text(
-                    text = coverSearchMessage,
-                    color = ColorTurquoise,
-                    fontSize = 11.sp,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 6.dp)
-                )
             }
 
             // 4. UNIFIED FROSTED CONTROL CONSOLE (Track Meta + Waveform + Seekbar + Grouped Transport)
@@ -2832,18 +2778,18 @@ fun FullPlayerScreen(
                                 Text(
                                     text = activeSong.title,
                                     color = Color.White,
-                                    fontWeight = if (isCarEdition) FontWeight.ExtraBold else FontWeight.Bold,
-                                    fontSize = if (isCarEdition) 25.sp else 19.5.sp,
-                                    lineHeight = if (isCarEdition) 29.sp else 23.sp,
-                                    maxLines = if (isCarEdition) 2 else 1,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = if (isCarEdition) 25.sp else 23.sp,
+                                    lineHeight = if (isCarEdition) 29.sp else 27.sp,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                Spacer(Modifier.height(if (isCarEdition) 4.dp else 2.dp))
+                                Spacer(Modifier.height(4.dp))
                                 Text(
                                     text = activeSong.artist,
-                                    color = if (isCarEdition) Color(0xFFE2E8F0) else ColorTextMuted,
-                                    fontSize = if (isCarEdition) 17.sp else 13.5.sp,
-                                    fontWeight = if (isCarEdition) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = Color(0xFFE2E8F0),
+                                    fontSize = if (isCarEdition) 17.sp else 16.sp,
+                                    fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -2859,11 +2805,11 @@ fun FullPlayerScreen(
                             Text(
                                 text = "Hi-Res · EQ",
                                 color = ColorTurquoise,
-                                fontSize = if (isCarEdition) 12.5.sp else 10.5.sp,
+                                fontSize = if (isCarEdition) 12.5.sp else 11.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.padding(
-                                    horizontal = if (isCarEdition) 13.dp else 9.dp,
-                                    vertical = if (isCarEdition) 9.dp else 5.dp
+                                    horizontal = if (isCarEdition) 13.dp else 10.dp,
+                                    vertical = if (isCarEdition) 9.dp else 6.dp
                                 )
                             )
                         }
@@ -2871,12 +2817,12 @@ fun FullPlayerScreen(
 
                     Spacer(Modifier.height(8.dp))
 
-                    // Slim live waveform visualizer (Standard edition always; Car edition only while reading lyrics since full-stage visualizer replaces cover art)
-                    if (!isCarEdition || isLyricsViewOpen) {
+                    // Slim live waveform visualizer only while reading lyrics (full-stage visualizer replaces cover art in both editions)
+                    if (isLyricsViewOpen) {
                         com.tohsoft.music.ui.components.AudioWaveformVisualizer(
                             isPlaying = isPlaying,
                             progressFraction = progress,
-                            height = if (isLyricsViewOpen) 26.dp else 32.dp
+                            height = 26.dp
                         )
                     }
 
@@ -3302,45 +3248,7 @@ private fun FullPlayerToolsSheet(
                 }
             }
 
-            // Cover Style Section (Standard edition only — Car edition replaces cover art with full-stage visualizer)
-            if (!com.tohsoft.music.BuildConfig.IS_CAR_EDITION) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Стиль визуализации",
-                        color = ColorTextMuted,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        CoverStyle.values().forEach { style ->
-                            val selected = !isLyricsViewOpen && style == coverStyle
-                            Surface(
-                                shape = RoundedCornerShape(11.dp),
-                                color = if (selected) ColorTurquoise else Color(0xFF16203B),
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (selected) ColorTurquoise else Color(0x22FFFFFF)
-                                ),
-                                modifier = Modifier.clickable { onSelectCoverStyle(style) }
-                            ) {
-                                Text(
-                                    text = style.title,
-                                    color = if (selected) Color(0xFF05130E) else Color(0xFFE2E8F0),
-                                    fontSize = 12.5.sp,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp)
-                                )
-                            }
-                        }
-                    }
-                }
 
-                HorizontalDivider(color = Color(0x18FFFFFF))
-            }
 
             // Playback controls grouped inside sheet
             Row(
@@ -3434,17 +3342,7 @@ private fun FullPlayerToolsSheet(
                 ) {
                     HeaderAudioOutputIcon(color = outputAccent, size = 18.dp)
                 }
-                if (!com.tohsoft.music.BuildConfig.IS_CAR_EDITION) {
-                    HorizontalDivider(color = Color(0x14FFFFFF), modifier = Modifier.padding(horizontal = 14.dp))
-                    PlayerSheetRow(
-                        title = if (isSearchingCover) "Поиск обложки…" else "Найти обложку",
-                        subtitle = "Обновить изображение трека из сети",
-                        accentColor = ColorTurquoise,
-                        onClick = onSearchCover
-                    ) {
-                        HeaderSearchIcon(color = Color(0xFFCBD5E1), size = 18.dp)
-                    }
-                }
+
                 HorizontalDivider(color = Color(0x14FFFFFF), modifier = Modifier.padding(horizontal = 14.dp))
                 PlayerSheetRow(
                     title = "Плавающий островок",

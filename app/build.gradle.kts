@@ -45,6 +45,7 @@ android {
         }
         create("car") {
             dimension = "edition"
+            applicationIdSuffix = ".car"
             targetSdk = 28
             buildConfigField("boolean", "IS_CAR_EDITION", "true")
             buildConfigField("boolean", "ENABLE_CAR_AUDIO_INTERCEPTOR", "true")

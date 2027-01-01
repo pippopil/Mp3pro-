@@ -69,7 +69,7 @@ private data class VisualizerParticle(
 )
 
 /**
- * Full-stage multi-effect real-time PCM visualizer designed exclusively for Car Head Unit edition.
+ * Full-stage multi-effect real-time PCM visualizer used in both Standard and Car Head Unit editions.
  * Replaces the cover art section with layered glowing effects:
  * - ambient pulsing aura
  * - concentric bass shockwave rings

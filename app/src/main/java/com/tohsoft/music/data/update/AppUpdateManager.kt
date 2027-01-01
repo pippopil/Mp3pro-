@@ -196,6 +196,15 @@ class AppUpdateManager(
      */
     fun launchApkInstaller(context: Context, apkFile: File): Pair<Boolean, String> {
         return try {
+            // Защита от установки чужой редакции (Standard <-> Car) даже при ручной подмене файла
+            val archiveInfo = context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)
+            if (archiveInfo != null && archiveInfo.packageName != context.packageName) {
+                return Pair(
+                    false,
+                    "Файл не подходит для этой версии (${archiveInfo.packageName}). Требуется ${context.packageName}"
+                )
+            }
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
                 val permIntent = Intent(
                     Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
